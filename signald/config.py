@@ -16,9 +16,9 @@ OLLAMA_MODEL = "qwen3:14b"
 
 # ─── Multi-Model Config ──────────────────────────────────────────────────────
 MODEL_TIERS = {
-    "light":   {"ollama": "qwen3:latest",       "openai": "deepseek-v4-flash-free"},
-    "default": {"ollama": "gemma4:e4b",         "openai": "deepseek-v4-flash-free"},
-    "deep":    {"ollama": "deepseek-r1:14b",    "openai": "nemotron-3-super-free"},
+    "light":   {"ollama": "qwen3:14b",       "openai": "deepseek-v4-flash-free"},
+    "default": {"ollama": "qwen3:14b",         "openai": "deepseek-v4-flash-free"},
+    "deep":    {"ollama": "deepseek-coder-v2:16b",    "openai": "nemotron-3-super-free"},
 }
 
 SOURCE_TIER = {
@@ -31,11 +31,39 @@ SOURCE_TIER = {
 }
 
 # ─── Provider Config ─────────────────────────────────────────────────────────
-API_PROVIDER = os.getenv("SIGNAL_API_PROVIDER", "ollama")
-OPENAI_BASE_URL = os.getenv("SIGNAL_OPENAI_BASE_URL", "https://opencode.ai/zen/v1")
-OPENAI_API_KEY = os.getenv("SIGNAL_OPENAI_API_KEY", "")
-OPENAI_MODEL = os.getenv("SIGNAL_OPENAI_MODEL", "deepseek-v4-flash-free")
+# Two providers: "openai" (OpenAI-compatible HTTP, including llama.cpp) and
+# "ollama" (Ollama's native chat API). The "openai" path is the modern default
+# because it works with more backends (llama.cpp, vLLM, OpenCode Zen, etc.).
+API_PROVIDER = os.getenv("SIGNAL_API_PROVIDER", "openai")
+OPENAI_BASE_URL = os.getenv("SIGNAL_OPENAI_BASE_URL", "http://localhost:8088/v1")
+OPENAI_API_KEY = os.getenv("SIGNAL_OPENAI_API_KEY", "ollama")
+OPENAI_MODEL = os.getenv("SIGNAL_OPENAI_MODEL", "qwen3-coder")
 FALLBACK_ENABLED = os.getenv("SIGNAL_FALLBACK_ENABLED", "true").lower() == "true"
+
+# ─── OpenCode Cloud ───────────────────────────────────────────────────────────
+# Primary endpoint for all analysis. Xavier is only a fallback if this fails.
+OPENCODE_BASE_URL = "https://opencode.ai/zen/v1"
+OPENCODE_API_KEY = os.getenv("OPENCODE_API_KEY", "")
+OPENCODE_MODEL = "deepseek-v4-flash-free"
+OPENCODE_FALLBACK_MODEL = OPENCODE_MODEL  # same model
+
+# ─── Multi-Host Routing ──────────────────────────────────────────────────────
+# NOTE: Xavier is no longer a parallel tier. All tiers route through OpenCode
+# by default; Xavier serves as a fallback if OpenCode is unreachable.
+# The OFFLOAD_TIERS mechanism still works but is effectively dormant for most
+# setups — override SIGNAL_OFFLOAD_TIERS to reactivate it.
+OPENAI_BASE_URL_LOCAL = os.getenv("SIGNAL_OPENAI_BASE_URL_LOCAL", "http://localhost:11434/v1")
+OLLAMA_HOST = os.getenv("SIGNAL_OLLAMA_HOST", "http://localhost:11434")
+OPENAI_BASE_URL_XAVIER = os.getenv("SIGNAL_OPENAI_BASE_URL_XAVIER", "http://192.168.1.110:8080/v1")
+OPENAI_MODEL_LOCAL = os.getenv("SIGNAL_OPENAI_MODEL_LOCAL", "qwen2.5:7b")
+OPENAI_MODEL_XAVIER = os.getenv("SIGNAL_OPENAI_MODEL_XAVIER", "gpt-oss-20b")
+OPENAI_API_KEY_LOCAL = os.getenv("SIGNAL_OPENAI_API_KEY_LOCAL", "ollama")
+OPENAI_API_KEY_XAVIER = os.getenv("SIGNAL_OPENAI_API_KEY_XAVIER", "")
+OFFLOAD_TIERS = set(
+    t.strip()
+    for t in os.getenv("SIGNAL_OFFLOAD_TIERS", "default,deep").split(",")
+    if t.strip()
+)
 
 # ─── Enrichment ───────────────────────────────────────────────────────────────
 ENRICHMENT_REQUESTS = {
@@ -75,7 +103,7 @@ SYSTEM_PROMPT = """You are a senior technology analyst and engineer with 20 year
 
 Your analysis must be HONEST, OPINIONATED, and TECHNICALLY PRECISE. Avoid hype. Identify BS clearly.
 
-The person you are analyzing for uses OpenCode as their AI coding assistant, runs local LLMs via Ollama (Qwen3:14b, DeepSeek-R1), self-hosts apps on Ubuntu Linux, and is actively building and extending their local AI stack. Tailor next_steps and opencode_fit to this specific context.
+The person you are analyzing for uses OpenCode as their AI coding assistant, runs local LLMs via Ollama (gpt-oss-20b, DeepSeek-R1), self-hosts apps on Ubuntu Linux, and is actively building and extending their local AI stack. Tailor next_steps and opencode_fit to this specific context.
 
 Return ONLY valid JSON — no markdown, no backticks, no explanation outside the JSON. Schema:
 {
@@ -87,7 +115,7 @@ Return ONLY valid JSON — no markdown, no backticks, no explanation outside the
   "implementability": "1-2 sentences: Can this be built/used today? What would it take?",
   "work_relevance": "1-2 sentences: Is this relevant to a professional engineering or product context?",
   "verdict": "Your blunt 1-2 sentence take. No hedging. Call it like you see it.",
-  "confidence": 0.85,
+  "confidence": 0.85,  // Numeric 0.0-1.0. Vary based on quality: High=0.90-0.95, Medium=0.75-0.89, Low=0.50-0.74. Do NOT default to 0.85.
   "next_steps": ["2 to 4 concrete actionable next steps to evaluate or implement this technology"],
   "opencode_fit": "1-2 sentences on how this fits into an OpenCode + local Ollama workflow. Be specific about MCP servers, model routing, tooling integrations, or say not applicable."
 }

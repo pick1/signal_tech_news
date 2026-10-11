@@ -25,6 +25,8 @@ from signald.config import (
 from signald.db import get_db, load_entries, save_entry, delete_entry
 from signald.auth import is_password_set, verify_password, set_password
 from signald.scrapers import (
+    fetch_reel_cards_with_vision,
+    is_instagram_carousel,
     detect_input_type,
     fetch_url_content,
     fetch_instagram_content,
@@ -68,15 +70,30 @@ parent.document.addEventListener('click', function(e) {
     if (!btn) return;
     var data = btn.getAttribute('data-clipboard');
     if (!data) return;
-    navigator.clipboard.writeText(decodeURIComponent(data)).then(function() {
+    var ta = parent.document.createElement('textarea');
+    ta.value = decodeURIComponent(data);
+    ta.style.position = 'fixed'; ta.style.opacity = '0';
+    parent.document.body.appendChild(ta);
+    ta.focus(); ta.select();
+    try {
+        var ok = parent.document.execCommand('copy');
+        ta.remove();
+        if (!ok) throw new Error('execCommand failed');
         btn.style.borderColor = '#00ff88';
         btn.textContent = 'Copied!';
         setTimeout(function() { btn.textContent = '\U0001f4cb Copy'; btn.style.borderColor = '#353550'; }, 1500);
-    }).catch(function() {
-        btn.textContent = 'Clipboard blocked';
-        btn.style.borderColor = '#ff4466';
-        setTimeout(function() { btn.textContent = '\U0001f4cb Copy'; btn.style.borderColor = '#353550'; }, 2000);
-    });
+    } catch(e) {
+        ta.remove();
+        parent.navigator.clipboard.writeText(decodeURIComponent(data)).then(function() {
+            btn.style.borderColor = '#00ff88';
+            btn.textContent = 'Copied!';
+            setTimeout(function() { btn.textContent = '\U0001f4cb Copy'; btn.style.borderColor = '#353550'; }, 1500);
+        }).catch(function() {
+            btn.textContent = 'Clipboard blocked';
+            btn.style.borderColor = '#ff4466';
+            setTimeout(function() { btn.textContent = '\U0001f4cb Copy'; btn.style.borderColor = '#353550'; }, 2000);
+        });
+    }
 });
 </script>
 """,
@@ -85,7 +102,7 @@ parent.document.addEventListener('click', function(e) {
 
 
 # ─── CARD RENDERER ────────────────────────────────────────────────────────────
-def render_card(entry, color, label, conf, tags, date):
+def render_card(entry, color, label, conf, tags, date, model_used=''):
     cat_tag = '<span class="tag" style="color:' + color + ';border-color:' + color + ';background:rgba(0,0,0,0.3)">' + label + '</span>'
 
     topic_tags = ""
@@ -112,6 +129,21 @@ def render_card(entry, color, label, conf, tags, date):
 
     opencode_fit = entry.get("opencode_fit", "not analyzed")
     verdict      = entry.get("verdict", "")
+
+    # Laya verdict badge
+    laya_badge_html = ""
+    laya_decision = entry.get("laya_decision")
+    laya_conf = entry.get("laya_confidence")
+    if laya_decision and laya_conf is not None:
+        laya_colors = {
+            "Viable": "#33ff66",
+            "Interesting": "#ffaa33",
+            "Pass": "#ff4466"
+        }
+        laya_color = laya_colors.get(laya_decision, "#7070a0")
+        conf_pct = round(laya_conf * 100)
+        laya_badge_html = f'<span class="tag" style="color:{laya_color};border-color:{laya_color}33;background:rgba({laya_color[1:3]},{laya_color[3:5]},{laya_color[5:7]},0.1)">LAYA · {laya_decision.upper()} · {conf_pct}%</span>'
+
     summary      = entry.get("summary", "")
     impl         = entry.get("implementability", "")
     work_rel     = entry.get("work_relevance", "")
@@ -218,7 +250,7 @@ def render_card(entry, color, label, conf, tags, date):
     return (
         '<div class="card" style="border-left-color:' + color + '">'
         '<div class="card-title">' + title + '</div>'
-        '<div style="margin-bottom:10px">' + cat_tag + src_tag + repo_tags + topic_tags + '</div>'
+        '<div style="margin-bottom:10px">' + cat_tag + src_tag + repo_tags + topic_tags + laya_badge_html + '</div>'
         + instagram_html +
         '<div class="section-text" style="margin-bottom:12px">' + summary + '</div>'
         '<div style="display:flex;gap:16px;margin-bottom:12px">'
@@ -246,15 +278,18 @@ def render_card(entry, color, label, conf, tags, date):
           '</div>'
         '</div>'
         + enrichment_html +
-        '<div style="display:flex;justify-content:space-between;align-items:center;border-top:1px solid #252535;padding-top:8px">'
-          '<span style="color:#404060;font-size:11px">' + copy_btn + date + '</span>'
-          '<span style="font-size:11px">'
-            + (('<a href="' + raw_url + '" target="_blank" style="color:#44aaff;text-decoration:none;margin-right:10px">View source →</a>' if raw_url else '') or '<span style="color:#353550;font-size:10px;margin-right:10px">via ' + src_type + '</span>') +
-            'confidence ' + str(conf) + '%'
-            '<span style="display:inline-block;width:60px;height:4px;background:#252535;border-radius:2px;vertical-align:middle;margin-left:6px">'
-              '<span style="display:block;width:' + str(conf) + '%;height:100%;background:' + color + ';border-radius:2px"></span>'
+        '<div style="border-top:1px solid #252535;padding-top:8px">'
+          '<div style="display:flex;justify-content:space-between;align-items:center">'
+            '<span style="color:#404060;font-size:11px">' + copy_btn + date + '</span>'
+            '<span style="font-size:11px">'
+              + (('<a href="' + raw_url + '" target="_blank" style="color:#44aaff;text-decoration:none;margin-right:10px">View source →</a>' if raw_url else '') or '<span style="color:#353550;font-size:10px;margin-right:10px">via ' + src_type + '</span>') +
+              'confidence ' + str(conf) + '%'
+              '<span style="display:inline-block;width:60px;height:4px;background:#252535;border-radius:2px;vertical-align:middle;margin-left:6px">'
+                '<span style="display:block;width:' + str(conf) + '%;height:100%;background:' + color + ';border-radius:2px"></span>'
+              '</span>'
             '</span>'
-          '</span>'
+          '</div>'
+          + ('<div style="margin-top:5px;font-size:10px;color:#404060;letter-spacing:0.05em">⚙ ' + model_used + '</div>' if model_used and model_used != 'unknown' else '') +
         '</div>'
         '</div>'
     )
@@ -302,39 +337,17 @@ with st.sidebar:
     st.divider()
 
     st.markdown("**Provider**")
-    # Provider options: OpenRouter Free (primary) → OpenRouter Free (fallback) → Jetson LAN → Qwen Local
-    OPENROUTER_BASE_URL = os.getenv("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1")
-    OPENROUTER_API_KEY_1 = os.getenv("OPENROUTER_API_KEY")
-    OPENROUTER_API_KEY_2 = os.getenv("OPENROUTER_API_KEY_FALLBACK")
-    OPENROUTER_MODEL = os.getenv("OPENROUTER_MODEL", "google/gemini-pro-1.5")
-    JETSON_BASE_URL = os.getenv("JETSON_BASE_URL", "http://192.168.1.110:8080/v1")
-    JETSON_API_KEY = os.getenv("JETSON_API_KEY", "")
-    JETSON_MODEL = os.getenv("JETSON_MODEL", "qwen3-14b")
-    LOCAL_BASE_URL = os.getenv("LOCAL_LLM_BASE_URL", "http://localhost:11434/v1")
-    LOCAL_API_KEY = os.getenv("LOCAL_LLM_API_KEY", "ollama")
-    LOCAL_MODEL = os.getenv("LOCAL_LLM_MODEL", "qwen3:14b")
-
-    provider_options = [
-        {"label": "OpenRouter Free (primary)", "provider": "openai",
-         "base_url": OPENROUTER_BASE_URL, "api_key": OPENROUTER_API_KEY_1, "model": OPENROUTER_MODEL},
-        {"label": "OpenRouter Free (fallback)", "provider": "openai",
-         "base_url": OPENROUTER_BASE_URL, "api_key": OPENROUTER_API_KEY_2, "model": OPENROUTER_MODEL},
-        {"label": "Jetson LAN (Xavier)", "provider": "openai",
-         "base_url": JETSON_BASE_URL, "api_key": JETSON_API_KEY, "model": JETSON_MODEL},
-        {"label": "Qwen Local (Ollama)", "provider": "openai",
-         "base_url": LOCAL_BASE_URL, "api_key": LOCAL_API_KEY, "model": LOCAL_MODEL},
-    ]
-    provider_labels = [opt["label"] for opt in provider_options]
-    provider_choice_label = st.selectbox(
-        "Provider", provider_labels,
-        index=0,
-        label_visibility="collapsed",
-    )
-    selected_opt = next(opt for opt in provider_options if opt["label"] == provider_choice_label)
-    provider = selected_opt["provider"]
-    base_url = selected_opt["base_url"]
-    api_key = selected_opt["api_key"]
-    model_override = selected_opt["model"]
+    from signald.providers import get_provider_chain
+    _chain = get_provider_chain()
+    st.caption(f"Auto-chain · {len(_chain)} providers · highest quality first")
+    with st.expander("Chain", expanded=False):
+        for i, p in enumerate(_chain):
+            st.markdown(f"`{i+1}.` {p['label']} — `{p['model']}`")
+    # These are unused by analyze_content now but kept for signature compat
+    provider = "openai"
+    base_url = None
+    api_key = None
+    model_override = None
 
     st.markdown("**Analysis Depth**")
     tier_options = ["Auto (per source type)", "Light", "Default", "Deep"]
@@ -437,16 +450,27 @@ if analyze_btn and input_text.strip():
 
     if re.match(r"https?://", raw_input):
         if detected == "instagram":
-            with st.spinner("Fetching Instagram post..."):
-                content, instagram_meta = fetch_instagram_content(raw_input)
-                notice_parts = ["Fetched Instagram post"]
-                if instagram_meta:
-                    m = instagram_meta
-                    if m.get("is_video"):
-                        notice_parts.append("reel")
-                    if m.get("transcript") and not m["transcript"].startswith("[transcription error"):
-                        notice_parts.append("audio transcript")
-                fetch_notice = " · ".join(notice_parts) + f" ({len(content)} chars)"
+            if is_instagram_carousel(raw_input):
+                # Multi-card carousel → Use vision analysis
+                with st.spinner("Fetching carousel with vision analysis..."):
+                    content, instagram_meta = fetch_reel_cards_with_vision(raw_input)
+                    notice_parts = ["Fetched carousel with vision"]
+            else:
+                # Single video/image → Use yt-dlp for audio transcription
+                with st.spinner("Fetching Instagram post..."):
+                    content, instagram_meta = fetch_instagram_content(raw_input)
+                    notice_parts = ["Fetched Instagram post"]
+            
+            if instagram_meta:
+                m = instagram_meta
+                if m.get("is_carousel"):
+                    notice_parts.append(f"{len(m.get('cards', []))} cards")
+                if m.get("is_video"):
+                    notice_parts.append("reel")
+                if m.get("transcript") and not m["transcript"].startswith("[transcription error"):
+                    notice_parts.append("audio transcript")
+            fetch_notice = " · ".join(notice_parts) + f" ({len(content)} chars)"
+
         else:
             with st.spinner("Fetching " + raw_input[:60] + "..."):
                 content = fetch_url_content(raw_input)
@@ -460,7 +484,7 @@ if analyze_btn and input_text.strip():
             n = len(repo_data)
             fetch_notice = (fetch_notice or "Ready") + f" · {n} repo{'s' if n > 1 else ''} found"
 
-    with st.spinner(f"Analyzing via {provider_choice_label}..."):
+    with st.spinner("Analyzing via provider chain..."):
         try:
             result = analyze_content(
                 content, detected, provider, tier_override,
@@ -476,6 +500,7 @@ if analyze_btn and input_text.strip():
                 "repos": repo_data,
                 **result,
                 "enrichment": enrichment or {},
+                "model_used": result.get("_model_used", "unknown"),
             }
             save_entry(entry)
             if fetch_notice:
@@ -547,7 +572,7 @@ with feed_col:
             date   = entry.get("created_at", "")[:10]
             doc_id = entry.doc_id
 
-            st.markdown(render_card(entry, color, label, conf, tags, date), unsafe_allow_html=True)
+            st.markdown(render_card(entry, color, label, conf, tags, date, entry.get('model_used', '')), unsafe_allow_html=True)
 
             if st.button("Delete", key="del_" + str(doc_id), help="Remove this entry"):
                 delete_entry(doc_id)

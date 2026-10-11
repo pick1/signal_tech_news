@@ -27,3 +27,12 @@ data/.password_hash
 
 # Logs
 *.log
+*.deb
+*.bak
+*.backup
+*.pre-*
+*.patch
+data/
+venv/
+__pycache__/
+signal.service

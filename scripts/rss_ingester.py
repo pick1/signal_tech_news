@@ -37,6 +37,8 @@ import requests
 from signald.config import PROJECT_DIR, DB_PATH
 from signald.db import save_entry
 from signald.analyzer import analyze_content, run_enrichment
+from signald.config import INSTAGRAM_RE
+from signald.scrapers import fetch_instagram_content
 
 DATA_DIR = PROJECT_DIR / "data"
 FEEDS_CONFIG = DATA_DIR / "rss_feeds.json"
@@ -153,6 +155,23 @@ def fetch_content_for_analysis(entry: dict) -> str:
     if not url:
         return entry.get("summary", "")
 
+    # Instagram special handling
+    if INSTAGRAM_RE.search(url):
+        try:
+            content, _meta = fetch_instagram_content(url)
+            return content
+        except Exception as e:
+            return f"[Could not fetch Instagram content: {e}]"
+
+    # Use the improved signald scraper with cloudscraper fallback + quality gate
+    try:
+        from signald.scrapers import fetch_url_content as _fetch
+        content = _fetch(url)
+        return content
+    except Exception:
+        pass
+
+    # Fallback: raw trafilatura
     try:
         from trafilatura import fetch_url, extract
         downloaded = fetch_url(url)
@@ -160,21 +179,10 @@ def fetch_content_for_analysis(entry: dict) -> str:
             text = extract(downloaded, include_comments=False, include_tables=True)
             if text and len(text) > 200:
                 return text
-        # Fallback
-        headers = {"User-Agent": "Mozilla/5.0 (compatible; SIGNALBot/1.0)"}
-        resp = requests.get(url, headers=headers, timeout=10)
-        resp.raise_for_status()
-        from bs4 import BeautifulSoup
-        soup = BeautifulSoup(resp.text, "lxml")
-        for tag in soup(["script", "style", "nav", "footer", "aside"]):
-            tag.decompose()
-        return soup.get_text(separator="\n", strip=True)[:8000]
-    except Exception as e:
-        return entry.get("summary", f"[Could not fetch: {e}]")
+    except Exception:
+        pass
 
-
-# ─── Analysis ────────────────────────────────────────────────────────────────
-
+    return entry.get("summary", f"[Could not fetch: {url}]")
 
 def analyze_entry(
     content: str,
@@ -243,6 +251,16 @@ def cmd_ingest(analyze: bool = False, provider: str = "ollama", enrich: bool = F
             eid = entry_id(entry["url"], entry["title"])
             if eid in seen:
                 continue
+
+            # URL dedup: check if we've seen this URL before (even with different title)
+            url = entry.get("url", "")
+            if url:
+                url_seen = any(
+                    info.get("url") == url
+                    for info in seen.values()
+                )
+                if url_seen:
+                    continue
 
             seen[eid] = {
                 "title": entry["title"],

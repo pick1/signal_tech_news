@@ -5,10 +5,19 @@ content-type routing, model tiers, and automatic fallback.
 """
 
 import json
+import logging
 import re
 
 import ollama
 import requests
+
+# ─── Logging ─────────────────────────────────────────────────────────────────
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [SIGNAL:%(levelname)s] %(message)s",
+    datefmt="%H:%M:%S",
+)
+log = logging.getLogger("signal.analyzer")
 
 from signald.config import (
     MODEL_TIERS,
@@ -20,7 +29,7 @@ from signald.config import (
     OLLAMA_MODEL,
     ENRICHMENT_REQUESTS,
 )
-
+from signald.laya_verdict import generate_verdict
 # Callback for UI notifications (injected by app.py if needed)
 _notification_callback = None
 
@@ -78,6 +87,7 @@ def analyze_with_ollama(content: str, source_hint: str, model: str) -> dict:
         raw = response["message"]["content"]
         return parse_json_result(raw)
     except Exception as e:
+        log.error("Ollama (%s) failed: %s", model, e)
         raise ValueError(f"Ollama ({model}) failed: {e}")
 
 
@@ -120,6 +130,7 @@ def analyze_with_openai(
         raw = resp.json()["choices"][0]["message"]["content"]
         return parse_json_result(raw)
     except Exception as e:
+        log.error("OpenAI API (%s) @ %s failed: %s", model, resolved_base_url, e)
         raise ValueError(f"OpenAI API ({model}) failed: {e}")
 
 
@@ -143,52 +154,54 @@ def pick_model(source_type: str, provider: str, tier_override: str | None = None
 def analyze_content(
     content: str,
     source_hint: str,
-    provider: str,
+    provider: str = "openai",
     tier_override: str | None = None,
     base_url: str | None = None,
     api_key: str | None = None,
     model_override: str | None = None,
 ) -> dict:
-    """Analyze content with the appropriate provider and fallback chain.
+    """Walk the provider chain until one succeeds."""
+    from signald.providers import get_provider_chain
+    chain = get_provider_chain()
 
-    Args:
-        content: Text content to analyze.
-        source_hint: Content type hint (url, article, tweet, instagram, etc.)
-        provider: 'ollama' or 'openai'
-        tier_override: Force a specific tier (light/default/deep), or None for auto.
-        base_url: Custom OpenAI-compatible endpoint URL (overrides OPENAI_BASE_URL).
-        api_key: Custom API key (overrides OPENAI_API_KEY).
-        model_override: Use this model instead of auto-selecting one.
-
-    Returns:
-        Parsed JSON dict with title, category, summary, verdict, etc.
-
-    Raises:
-        ValueError: If all providers fail.
-    """
-    model = model_override or pick_model(source_hint, provider, tier_override)
-
-    if provider == "openai":
+    # If caller supplied explicit base_url/model, try that first
+    if base_url and model_override:
         try:
-            return analyze_with_openai(content, source_hint, model, base_url=base_url, api_key=api_key)
+            return analyze_with_openai(content, source_hint, model_override,
+                                       base_url=base_url, api_key=api_key or "")
         except Exception as e:
-            if FALLBACK_ENABLED:
-                fallback_model = MODEL_TIERS["default"]["ollama"]
-                _notify(f"OpenAI failed ({model}), falling back to Ollama ({fallback_model})", "⚠️")
-                return analyze_with_ollama(content, source_hint, fallback_model)
-            raise
-    else:
-        # Ollama (default)
+            log.warning("Explicit provider failed (%s): %s", model_override, e)
+            _notify(f"Explicit provider failed, trying chain…", "⚠️")
+
+    errors = []
+    for entry in chain:
+        label   = entry["label"]
+        emodel  = entry["model"]
+        eurl    = entry["base_url"]
+        ekey    = entry["api_key"]
         try:
-            result = analyze_with_ollama(content, source_hint, model)
+            log.info("Trying %s (%s)", label, emodel)
+            result = analyze_with_openai(content, source_hint, emodel,
+                                         base_url=eurl, api_key=ekey)
+            result["_model_used"] = f"{label} · {emodel}"
+            laya_result = generate_verdict(
+                result.get("summary", ""),
+                result.get("category", "watch"),
+                result.get("tags", [])
+            )
+            result["laya_verdict"] = laya_result["verdict"]
+            result["laya_decision"] = laya_result["laya_decision"]
+            result["laya_confidence"] = laya_result["laya_confidence"]
+            
+            _notify(f"✓ {label}", "✅")
+            return result
         except Exception as e:
-            if FALLBACK_ENABLED:
-                fallback_model = MODEL_TIERS["default"]["openai"]
-                if OPENAI_API_KEY:
-                    _notify(f"Ollama failed ({model}), falling back to OpenAI ({fallback_model})", "⚠️")
-                    return analyze_with_openai(content, source_hint, fallback_model, base_url=base_url, api_key=api_key)
-            raise
-        return result
+            msg = f"{label} failed: {e}"
+            log.error("%s", msg)
+            errors.append(msg)
+            _notify(f"{label} failed, trying next…", "⚠️")
+
+    raise ValueError("All providers failed:\n" + "\n".join(errors))
 
 
 # ─── Enrichment Integration ──────────────────────────────────────────────────

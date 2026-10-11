@@ -6,6 +6,7 @@ frameworks, papers, repos) and searches for real-world resources
 """
 
 import json
+import os
 import re
 import time
 from datetime import datetime, timezone
@@ -20,13 +21,84 @@ from signald.config import (
 from signald.analyzer import analyze_with_ollama, analyze_with_openai, parse_json_result
 
 
+def _call_llm_direct(prompt: str, label: str) -> dict | list:
+    """Make a raw OpenAI-compatible API call with no prompt wrapping.
+
+    Tries multiple endpoints in order:
+      1. OpenCode AI (free-tier capable) — fast cloud
+      2. Xavier (gpt-oss-20b local) — fallback
+
+    Returns parsed JSON from the first successful response.
+    Raises ValueError if all endpoints fail.
+    """
+    # ── Endpoint configs (tried in order) ──────────────────────────────
+    endpoints = [
+        {
+            "label": "opencode",
+            "url": "https://opencode.ai/zen/v1/chat/completions",
+            "key": os.getenv("OPENCODE_API_KEY", ""),
+            "model": "deepseek-v4-flash-free",
+            "max_tokens": 2048,
+            "timeout": 45,
+        },
+        {
+            "label": "xavier",
+            "url": "http://192.168.1.110:8080/v1/chat/completions",
+            "key": "",
+            "model": "gpt-oss-20b",
+            "max_tokens": 1024,
+            "timeout": 5,
+        },
+    ]
+
+    last_error = ""
+    for ep in endpoints:
+        if not ep["key"] and ep["label"] != "xavier":
+            continue  # skip if no API key (Xavier doesn't need one)
+
+        # Build headers
+        headers = {"Content-Type": "application/json"}
+        if ep["label"] == "opencode":
+            headers["x-api-key"] = ep["key"]
+        elif ep["key"]:
+            headers["Authorization"] = f"Bearer {ep['key']}"
+
+        try:
+            resp = requests.post(
+                ep["url"],
+                headers=headers,
+                json={
+                    "model": ep["model"],
+                    "messages": [
+                        {"role": "user", "content": prompt},
+                    ],
+                    "temperature": 0.2,
+                    "max_tokens": ep.get("max_tokens", 2048),
+                },
+                timeout=ep["timeout"],
+            )
+            if not resp.ok:
+                last_error = f"{ep['label']} {resp.status_code}: {resp.text[:200]}"
+                continue
+            msg = resp.json()["choices"][0]["message"]
+            text = msg.get("content") or msg.get("reasoning_content", "")
+            if not text:
+                last_error = f"{ep['label']}: empty response"
+                continue
+            return parse_json_result(text)
+        except Exception as e:
+            last_error = f"{ep['label']}: {e}"
+            continue
+
+    raise ValueError(f"All enrichment endpoints failed. Last: {last_error}")
+
+
 def _call_llm(prompt: str, label: str, provider: str) -> dict | list:
-    """Dispatch enrichment LLM call to the right provider."""
-    if provider == "openai":
-        model = "deepseek-v4-flash-free"
-        return analyze_with_openai(prompt, label, model)
-    model = OLLAMA_MODEL
-    return analyze_with_ollama(prompt, label, model)
+    """Dispatch enrichment LLM call with multi-endpoint fallback.
+
+    Ignores the 'provider' arg — always tries OpenCode → Xavier.
+    """
+    return _call_llm_direct(prompt, label)
 
 
 # ─── Entity Extraction ──────────────────────────────────────────────────────
@@ -70,10 +142,10 @@ def extract_entities(text: str, analysis: dict, provider: str = "ollama") -> lis
 
     try:
         result = _call_llm(prompt, "entity extraction", provider)
-        entities = result if isinstance(result, list) else result.get("entities", [])
+        entities = result if isinstance(result, list) else (result.get("entities", []) if isinstance(result, dict) else [])
         return entities[:10]  # Cap at 10
     except Exception as e:
-        return [{"name": "error", "type": "error", "reason": str(e)}]
+        return []
 
 
 # ─── GitHub Search ──────────────────────────────────────────────────────────

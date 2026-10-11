@@ -9,11 +9,11 @@ import re
 import tempfile
 from pathlib import Path
 
-import instaloader
 import requests
 import trafilatura
-import whisper
 from bs4 import BeautifulSoup
+# NOTE: whisper and instaloader are imported lazily inside the functions that need them
+# because torch (whisper's dependency) can hang on CUDA init if loaded at module top level.
 
 from signald.config import INSTAGRAM_RE, GITHUB_REPO_RE
 from urllib.parse import quote
@@ -21,24 +21,189 @@ from urllib.parse import quote
 
 # ─── URL Scraping ────────────────────────────────────────────────────────────
 
+# Text-extraction proxies tried in Stage 3 when direct fetch fails.
+# They bypass paywalls, Cloudflare, and other anti-bot measures.
+# Ordered by effectiveness for news/tech articles.
+PROXY_SERVICES = [
+    "https://r.jina.ai/{url}",
+    "https://webcache.googleusercontent.com/search?q=cache:{url}",
+]
+
+# Common boilerplate/template phrases that indicate a bot challenge page
+_BOILERPLATE_PATTERNS = [
+    "enable javascript",
+    "enable cookies",
+    "please turn javascript on",
+    "browser check",
+    "checking your browser",
+    "verifying you are human",
+    "ddos protection",
+    "cloudflare",
+    "just a moment",
+    "attention required",
+    "your request has been blocked",
+    "access denied",
+]
+# Tags that dominate in boilerplate but not in real articles
+_BOILERPLATE_TAGS = {"script", "style", "link", "meta", "noscript", "iframe", "svg"}
+
+
+def _is_boilerplate(text: str) -> bool:
+    """Check if fetched content is a bot challenge page, not real article text.
+
+    Heuristics:
+    - Very high tag-to-text ratio
+    - Contains known boilerplate phrases
+    - Missing basic article structure (sentences, paragraphs)
+    """
+    if not text or len(text) < 100:
+        return True
+
+    # Check for boilerplate phrases
+    lower = text.lower()
+    match_count = sum(1 for p in _BOILERPLATE_PATTERNS if p in lower)
+    if match_count >= 2:
+        return True
+
+    # Check HTML tag density — boilerplate pages have lots of markup
+    tag_chars = sum(
+        len(m.group())
+        for m in __import__("re").finditer(r"<[^>]+>", text)
+    )
+    if len(text) > 0 and (tag_chars / len(text)) > 0.4:
+        return True
+
+    # Check for minimum sentence structure
+    sentence_count = len([s for s in text.split(".") if len(s.strip()) > 20])
+    if sentence_count < 3 and len(text) > 500:
+        return True
+
+    return False
+
 
 def fetch_url_content(url: str) -> str:
-    """Two-stage scraping: trafilatura first, BS4 fallback."""
+    """Four-stage scraping: trafilatura → requests (Chrome UA) → cloudscraper → text-extraction proxy.
+    Each stage includes a boilerplate check.
+    Includes special handling for PDF files.
+    """
+    # Handle PDF files separately
+    is_pdf = False
+    try:
+        # Quick HEAD request to check content-type (with redirect following)
+        head_resp = requests.head(url, allow_redirects=True, timeout=10)
+        content_type = head_resp.headers.get('content-type', '').lower()
+        if 'application/pdf' in content_type or url.lower().endswith('.pdf'):
+            is_pdf = True
+    except:
+        # If HEAD fails, fall back to checking URL extension
+        if url.lower().endswith('.pdf'):
+            is_pdf = True
+    
+    if is_pdf:
+        try:
+            # Download the PDF
+            resp = requests.get(url, timeout=30)
+            if resp.status_code == 200:
+                # Write to temp file and extract text with pdftotext
+                import tempfile
+                import os
+                import subprocess
+                with tempfile.NamedTemporaryFile(suffix='.pdf', delete=False) as tmp:
+                    tmp.write(resp.content)
+                    tmp_path = tmp.name
+                
+                try:
+                    # Use pdftotext to extract text
+                    result = subprocess.run(
+                        ['pdftotext', '-layout', tmp_path, '-'],
+                        capture_output=True,
+                        text=True,
+                        timeout=30
+                    )
+                    if result.returncode == 0:
+                        text = result.stdout.strip()
+                        if text and len(text) > 50:  # Reasonable minimum for academic paper
+                            return text
+                        else:
+                            # Fall through to regular processing if PDF extraction failed
+                            pass
+                    else:
+                        # Fall through to regular processing if pdftotext failed
+                        pass
+                finally:
+                    # Clean up temp file
+                    try:
+                        os.unlink(tmp_path)
+                    except:
+                        pass
+            else:
+                # Fall through to regular processing if HTTP failed
+                pass
+        except Exception:
+            # Fall through to regular processing if any error
+            pass
+
+    CHROME_UA = (
+        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36"
+    )
+    extracted = ""
+
+    # Stage 1: trafilatura (handles most news sites)
     try:
         downloaded = trafilatura.fetch_url(url)
         if downloaded:
-            text = trafilatura.extract(downloaded, include_comments=False, include_tables=True)
-            if text and len(text) > 200:
-                return text
-        headers = {"User-Agent": "Mozilla/5.0 (compatible; SIGNALBot/1.0)"}
-        resp = requests.get(url, headers=headers, timeout=10)
-        resp.raise_for_status()
-        soup = BeautifulSoup(resp.text, "lxml")
-        for tag in soup(["script", "style", "nav", "footer", "aside"]):
-            tag.decompose()
-        return soup.get_text(separator="\n", strip=True)[:8000]
-    except Exception as e:
-        return f"[Could not fetch URL: {e}]"
+            extracted = trafilatura.extract(downloaded, include_comments=False, include_tables=True)
+            if extracted and len(extracted) > 200 and not _is_boilerplate(extracted):
+                return extracted
+    except Exception:
+        pass
+
+    # Stage 2: requests with a real Chrome UA
+    try:
+        resp = requests.get(url, headers={"User-Agent": CHROME_UA}, timeout=15)
+        if resp.ok:
+            soup = BeautifulSoup(resp.text, "lxml")
+            for tag in soup(["script", "style", "nav", "footer", "aside"]):
+                tag.decompose()
+            extracted = soup.get_text(separator="\n", strip=True)[:8000]
+            if len(extracted) > 200 and not _is_boilerplate(extracted):
+                return extracted
+    except Exception:
+        pass
+
+    # Stage 3: cloudscraper (bypasses Cloudflare/WAF)
+    try:
+        import cloudscraper
+        scraper = cloudscraper.create_scraper(
+            browser={"browser": "chrome", "platform": "linux", "mobile": False}
+        )
+        resp = scraper.get(url, timeout=25)
+        if resp.ok:
+            soup = BeautifulSoup(resp.text, "lxml")
+            for tag in soup(["script", "style", "nav", "footer", "aside"]):
+                tag.decompose()
+            extracted = soup.get_text(separator="\n", strip=True)[:8000]
+            if len(extracted) > 200 and not _is_boilerplate(extracted):
+                return extracted
+    except ImportError:
+        pass  # cloudscraper not installed, skip
+    except Exception:
+        pass
+
+    # Stage 4: text-extraction proxy (bypasses paywalls, blocks)
+    for proxy in PROXY_SERVICES:
+        proxy_url = proxy.format(url=url)
+        try:
+            resp = requests.get(proxy_url, headers={"User-Agent": CHROME_UA}, timeout=20)
+            if resp.ok:
+                extracted = resp.text[:8000]
+                if len(extracted) > 200 and not _is_boilerplate(extracted):
+                    return extracted
+        except Exception:
+            continue
+
+    return f"[Could not fetch URL: {url} — all fetch methods failed]"
 
 
 # ─── Instagram ───────────────────────────────────────────────────────────────
@@ -54,10 +219,11 @@ _instaloader_instance = None
 _whisper_model = None
 
 
-def get_instaloader() -> instaloader.Instaloader:
+def get_instaloader():
     """Singleton Instaloader instance."""
     global _instaloader_instance
     if _instaloader_instance is None:
+        import instaloader
         L = instaloader.Instaloader(
             quiet=True,
             download_pictures=False,
@@ -84,6 +250,9 @@ def get_whisper():
     """Singleton Whisper model (base)."""
     global _whisper_model
     if _whisper_model is None:
+        import warnings
+        warnings.filterwarnings("ignore", category=UserWarning, module="torch")
+        import whisper
         _whisper_model = whisper.load_model("base")
     return _whisper_model
 
@@ -113,45 +282,126 @@ def transcribe_video(video_url: str) -> str:
 def fetch_instagram_content(url: str) -> tuple[str, dict]:
     """Fetch Instagram post/reel metadata and optional audio transcript.
     Returns (content_for_llm, metadata_for_display).
+
+    Uses three strategies in order:
+      1. Instaloader (best -- needs login session at ~/.config/instaloader/)
+      2. Instagram oEmbed API (public, no login)
+      3. Direct page scrape of meta tags (last resort)
     """
     shortcode = extract_shortcode(url)
     if not shortcode:
         return f"[Could not parse Instagram URL: {url}]", {}
 
-    L = get_instaloader()
-    post = instaloader.Post.from_shortcode(L.context, shortcode)
+    # Strategy 1: yt-dlp + Whisper (no login needed)
+    try:
+        import subprocess, tempfile, os as _os
+        parts = []
+        meta = {"is_video": True, "shortcode": shortcode}
 
-    meta = {}
-    parts = []
+        # Get metadata via yt-dlp --dump-json
+        info_result = subprocess.run(
+            ["/home/dp/.local/bin/yt-dlp", "--dump-json", "--quiet", url],
+            capture_output=True, text=True, timeout=30
+        )
+        if info_result.returncode == 0:
+            import json as _json
+            info = _json.loads(info_result.stdout)
+            author = info.get("channel") or info.get("uploader") or info.get("uploader_id", "")
+            caption = info.get("description", "")
+            likes = info.get("like_count", 0)
+            upload_date = info.get("upload_date", "")
+            meta["author"] = author
+            meta["caption"] = caption
+            meta["likes"] = likes
+            meta["date"] = upload_date
+            if author:
+                parts.append(f"Author: @{author}")
+            if upload_date:
+                parts.append(f"Date: {upload_date[:4]}-{upload_date[4:6]}-{upload_date[6:]}")
+            if caption:
+                parts.append("Caption:\n" + caption)
+            if likes:
+                parts.append(f"Likes: {likes}")
 
-    meta["author"] = post.owner_username
-    parts.append(f"Author: @{post.owner_username}")
+        # Download audio and transcribe
+        with tempfile.TemporaryDirectory() as tmp:
+            audio_path = _os.path.join(tmp, "audio.mp3")
+            dl_result = subprocess.run(
+                ["/home/dp/.local/bin/yt-dlp", "-x", "--audio-format", "mp3", "--quiet", "-o", audio_path, url],
+                capture_output=True, text=True, timeout=120
+            )
+            if dl_result.returncode == 0 and _os.path.exists(audio_path):
+                model = get_whisper()
+                result = model.transcribe(audio_path)
+                transcript = result["text"].strip()
+                meta["transcript"] = transcript
+                if transcript:
+                    parts.append("Audio transcript:\n" + transcript)
 
-    if post.date:
-        meta["date"] = post.date.isoformat()
-        parts.append(f"Date: {post.date.strftime('%Y-%m-%d')}")
+        if parts:
+            return "\n\n".join(parts), meta
+    except Exception as _e:
+        import logging as _log
+        _log.getLogger("signal.scrapers").warning("yt-dlp strategy failed: %s", _e)
 
-    caption = post.caption or ""
-    meta["caption"] = caption
-    if caption:
-        parts.append("Caption:\n" + caption)
+    # Strategy 2: oEmbed API (no login)
+    try:
+        resp = requests.get(
+            "https://api.instagram.com/oembed",
+            params={"url": url, "maxwidth": 640},
+            timeout=15,
+            headers={"User-Agent": "Mozilla/5.0 (compatible; SIGNALBot/1.0)"},
+        )
+        if resp.status_code == 200:
+            data = resp.json()
+            parts = []
+            title = data.get("title", "")
+            if title:
+                parts.append(f"Title: {title}")
+            author = data.get("author_name", "")
+            if author:
+                parts.append(f"Author: @{author}")
+            desc = data.get("description", "")
+            if desc:
+                parts.append(f"Description:\n{desc}")
+            content = "\n\n".join(parts) or f"[Instagram post {shortcode} -- no text returned from oEmbed]"
+            meta = {
+                "author": data.get("author_name", "unknown"),
+                "date": "",
+                "caption": data.get("description", ""),
+                "likes": 0,
+                "comments_count": 0,
+                "is_video": False,
+            }
+            return content, meta
+    except Exception:
+        pass
 
-    meta["likes"] = post.likes
-    meta["comments_count"] = post.comments
-    parts.append(f"Stats: {post.likes} likes, {post.comments} comments")
+    # Strategy 3: scrape page meta tags
+    try:
+        resp = requests.get(
+            url,
+            timeout=15,
+            headers={"User-Agent": "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36"},
+        )
+        if resp.status_code == 200:
+            soup = BeautifulSoup(resp.text, "lxml")
+            parts = []
+            for meta_tag in soup.find_all("meta"):
+                prop = meta_tag.get("property", "") or meta_tag.get("name", "")
+                content = meta_tag.get("content", "")
+                if "title" in prop and content:
+                    parts.append(f"Title: {content}")
+                if "description" in prop and content and "title" not in prop:
+                    parts.append(f"Description: {content}")
+                if prop == "keywords" and content:
+                    parts.append(f"Keywords: {content}")
+            content = "\n".join(parts) if parts else f"[Instagram post {shortcode} -- could not extract content]"
+            return content, {}
+    except Exception:
+        pass
 
-    meta["is_video"] = post.is_video
-    meta["post_url"] = post.url
-
-    if post.is_video and post.video_url:
-        meta["video_url"] = post.video_url
-        transcript = transcribe_video(post.video_url)
-        meta["transcript"] = transcript
-        if transcript and not transcript.startswith("[transcription error"):
-            parts.append("Audio transcript:\n" + transcript)
-
-    content = "\n\n".join(parts)
-    return content, meta
+    return f"[Instagram post {shortcode} -- could not fetch: requires login]", {}
 
 
 # ─── GitHub ──────────────────────────────────────────────────────────────────
@@ -329,6 +579,14 @@ def enrich_with_repos(content: str, raw_input: str = "") -> tuple[str, list[dict
             info = _github_search(terms[i].title() + terms[i+1].title(), seen)
             if info: candidates.append(info)
 
+        # 6. Try single words as potential repository names
+        # (e.g., for cases like "these 3 repos are blowing up: strix page-agent meeting")
+        for term in terms[:20]:  # Limit to first 20 terms to avoid excessive API calls
+            # Skip very short terms and obvious non-repo words
+            if len(term) >= 3 and term.lower() not in {'github', 'git', 'repo', 'repos', 'repository', 'source', 'code'}:
+                info = _github_search(term, seen)
+                if info: candidates.append(info)
+
         if candidates:
             candidates.sort(key=lambda x: x["stars"] or 0, reverse=True)
             repos.append(candidates[0])
@@ -377,3 +635,167 @@ def detect_input_type(text: str) -> str:
     if len(text) < 300:
         return "tweet"
     return "article"
+
+
+# ─── Vision-based Reel Card Extraction ───────────────────────────────────────
+
+def fetch_reel_cards_with_vision(url: str, vision_model: str = "qwen3.5:9b", progress_callback=None) -> tuple[str, dict]:
+    """Fetch Instagram carousel using instagrapi's resources (actual carousel structure in v3.0.14)."""
+    import base64
+    import io
+    import logging
+    import urllib.parse
+    from PIL import Image
+
+    log = logging.getLogger("signal.scrapers")
+
+    client = None
+    try:
+        from instagrapi import Client
+        from signald.instagram_config import INSTAGRAM_USERNAME, INSTAGRAM_PASSWORD
+        
+        log.info("Initializing Instagram client...")
+        client = Client()
+        client.login(INSTAGRAM_USERNAME, INSTAGRAM_PASSWORD)
+        log.info(f"✓ Logged in as {INSTAGRAM_USERNAME}")
+    except Exception as e:
+        log.error(f"Instagram authentication failed: {e}")
+        return f"[Instagram login failed: {e}]", {}
+
+    match = re.search(r'/(?:p|reel)/([A-Za-z0-9_-]+)', url)
+    if not match:
+        return "[Could not parse Instagram URL]", {}
+
+    shortcode = match.group(1)
+    
+    parsed = urllib.parse.urlparse(url)
+    params = urllib.parse.parse_qs(parsed.query)
+    requested_index = None
+    if 'img_index' in params:
+        try:
+            requested_index = int(params['img_index'][0])
+        except (ValueError, IndexError):
+            pass
+
+    try:
+        log.info(f"Fetching media {shortcode}...")
+        media_pk = client.media_pk_from_code(shortcode)
+        media = client.media_info(media_pk)
+        
+        if not media:
+            return "[Could not fetch media]", {}
+
+        log.info(f"Media type: {media.media_type} (1=photo, 8=carousel, 2=video)")
+
+        instagram_meta = {
+            "author": media.user.username if hasattr(media, 'user') and media.user else "",
+            "caption": (media.caption_text or "") if hasattr(media, 'caption_text') else "",
+            "is_carousel": media.media_type == 8,
+            "requested_card": requested_index,
+            "cards": []
+        }
+
+        content_parts = []
+        carousel_items = []
+
+        if media.media_type == 8:
+            log.info(f"Carousel detected, fetching resources...")
+            if hasattr(media, 'resources') and media.resources:
+                carousel_items = list(enumerate(media.resources, 1))
+                log.info(f"Found {len(carousel_items)} carousel items in resources")
+            else:
+                return "[Carousel resources not found]", {}
+        else:
+            log.info("Single media (not carousel)")
+            carousel_items = [(1, media)]
+
+        if not carousel_items:
+            return "[No carousel items found]", {}
+
+        if instagram_meta["caption"]:
+            content_parts.append(f"Caption: {instagram_meta['caption']}")
+
+        total_cards = len(carousel_items)
+        content_parts.append(f"\n=== CAROUSEL ({total_cards} CARDS) ===\n")
+
+        for card_num, (idx, item) in enumerate(carousel_items, 1):
+            card_data = {"index": idx}
+            if idx == requested_index:
+                card_data["is_requested"] = True
+            
+            # Update progress
+            if progress_callback:
+                progress_callback(card_num, len(carousel_items))
+
+            try:
+                image_url = None
+                
+                if hasattr(item, 'thumbnail_url') and item.thumbnail_url:
+                    image_url = str(item.thumbnail_url)
+                elif hasattr(item, 'image_versions2'):
+                    try:
+                        image_url = str(item.image_versions2.candidates[0].url)
+                    except (AttributeError, IndexError):
+                        pass
+                
+                if not image_url:
+                    log.warning(f"Card {idx}: No image URL found, skipping")
+                    card_data["error"] = "No image URL"
+                    content_parts.append(f"[Card {idx}] (no image available)")
+                    instagram_meta["cards"].append(card_data)
+                    continue
+
+                log.info(f"Card {idx}: Downloading {image_url[:60]}...")
+                img_resp = requests.get(str(image_url), timeout=15)
+                img_resp.raise_for_status()
+                img_data = img_resp.content
+                
+                log.info(f"✓ Card {idx} downloaded ({len(img_data)} bytes)")
+
+                img = Image.open(io.BytesIO(img_data))
+                img_bytes = io.BytesIO()
+                img.save(img_bytes, format='JPEG')
+                img_b64 = base64.b64encode(img_bytes.getvalue()).decode()
+
+                prompt = f"Card {idx}/{total_cards}: Extract ALL visible text, headings, code, solutions, tips, key points. Be concise but thorough."
+                resp = requests.post(
+                    'http://localhost:11434/api/generate',
+                    json={
+                        "model": vision_model,
+                        "prompt": prompt,
+                        "images": [img_b64],
+                        "stream": False
+                    },
+                    timeout=120
+                )
+
+                if resp.status_code == 200:
+                    vision_result = resp.json().get('response', '')
+                    card_data["vision_analysis"] = vision_result
+                    marker = " [REQUESTED]" if idx == requested_index else ""
+                    content_parts.append(f"[Card {idx}{marker}]\n{vision_result}")
+                    log.info(f"✓ Card {idx} analyzed")
+                else:
+                    card_data["error"] = f"Vision HTTP {resp.status_code}"
+                    content_parts.append(f"[Card {idx}] (vision analysis failed: HTTP {resp.status_code})")
+                    log.warning(f"Card {idx}: Vision model returned HTTP {resp.status_code}")
+            except Exception as e:
+                log.warning(f"Card {idx} failed: {e}")
+                card_data["error"] = str(e)
+                content_parts.append(f"[Card {idx}] (error: {str(e)[:60]})")
+
+            instagram_meta["cards"].append(card_data)
+
+        return "\n".join(content_parts), instagram_meta
+    except Exception as e:
+        log.error(f"Media fetch failed: {e}")
+        import traceback
+        traceback.print_exc()
+        return f"[Instagram media error: {e}]", {}
+
+def is_instagram_carousel(url: str) -> bool:
+    """Check if URL has ?img_index parameter (indicates carousel/multi-card post)."""
+    import urllib.parse
+    parsed = urllib.parse.urlparse(url)
+    params = urllib.parse.parse_qs(parsed.query)
+    return 'img_index' in params
