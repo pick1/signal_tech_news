@@ -29,7 +29,6 @@ from signald.config import (
     OLLAMA_MODEL,
     ENRICHMENT_REQUESTS,
 )
-from signald.laya_verdict import generate_verdict
 # Callback for UI notifications (injected by app.py if needed)
 _notification_callback = None
 
@@ -184,14 +183,6 @@ def analyze_content(
             result = analyze_with_openai(content, source_hint, emodel,
                                          base_url=eurl, api_key=ekey)
             result["_model_used"] = f"{label} · {emodel}"
-            laya_result = generate_verdict(
-                result.get("summary", ""),
-                result.get("category", "watch"),
-                result.get("tags", [])
-            )
-            result["laya_verdict"] = laya_result["verdict"]
-            result["laya_decision"] = laya_result["laya_decision"]
-            result["laya_confidence"] = laya_result["laya_confidence"]
             
             _notify(f"✓ {label}", "✅")
             return result

@@ -476,6 +476,13 @@ if analyze_btn and input_text.strip():
                 content = fetch_url_content(raw_input)
                 fetch_notice = "Fetched " + str(len(content)) + " chars from URL"
 
+            # Refuse to analyze a URL, an error string, or a near-empty page
+            if (not content or content.startswith("[Could not")
+                    or content.strip() == raw_input or len(content) < 800):
+                st.error(f"Couldn't get article text ({len(content or '')} chars). "
+                         "Paste the article body instead of the URL.")
+                st.stop()
+
     # Scan all content for repo references and auto-fetch metadata
     if content and not content.startswith("[Could not"):
         enriched, repo_data = enrich_with_repos(content, raw_input)
