@@ -471,6 +471,11 @@ if analyze_btn and input_text.strip():
                     notice_parts.append("audio transcript")
             fetch_notice = " · ".join(notice_parts) + f" ({len(content)} chars)"
 
+            # Refuse to analyze failed Instagram fetches
+            if content.startswith("["):
+                st.error(f"Couldn't fetch Instagram content: {content[:200]}")
+                st.stop()
+
         else:
             with st.spinner("Fetching " + raw_input[:60] + "..."):
                 content = fetch_url_content(raw_input)

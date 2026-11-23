@@ -1,64 +1,159 @@
-"""TinyDB operations for SIGNAL."""
+"""SQLite operations for SIGNAL."""
 
-from tinydb import TinyDB
-
+import sqlite3
+import json
+import logging
+from datetime import datetime
 from signald.config import DB_PATH
 
+log = logging.getLogger("signal.db")
 
-def get_db() -> TinyDB:
-    """Return a singleton TinyDB instance."""
-    return TinyDB(DB_PATH)
+def get_db() -> sqlite3.Connection:
+    """Return a singleton SQLite connection."""
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    _ensure_schema(conn)
+    return conn
 
+def _ensure_schema(conn: sqlite3.Connection):
+    """Create necessary tables if they don't exist."""
+    # Entries table
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS entries (
+            doc_id TEXT PRIMARY KEY,
+            created_at TEXT NOT NULL,
+            raw_url TEXT,
+            source_type TEXT,
+            instagram_meta TEXT,
+            repos TEXT,
+            title TEXT,
+            summary TEXT,
+            verdict TEXT,
+            category TEXT,
+            tags TEXT,
+            implementability TEXT,
+            work_relevance TEXT,
+            opencode_fit TEXT,
+            confidence REAL,
+            model_used TEXT,
+            enrichment TEXT
+        )
+    """)
+    
+    # Jobs table
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS jobs (
+            id TEXT PRIMARY KEY,
+            raw_input TEXT,
+            source_type TEXT,
+            provider TEXT,
+            tier_override TEXT,
+            base_url TEXT,
+            model_override TEXT,
+            run_enrich INTEGER,
+            status TEXT DEFAULT 'queued',
+            error TEXT,
+            created_at TEXT,
+            updated_at TEXT,
+            entry_id TEXT
+        )
+    """)
+    conn.commit()
 
-def load_entries() -> list:
+# ─── Entries API ──────────────────────────────────────────────────────────
+
+def load_entries() -> list[dict]:
     """Load all entries, sorted newest-first."""
-    db = get_db()
-    entries = db.all()
-    return sorted(entries, key=lambda x: x.get("created_at", ""), reverse=True)
-
+    conn = get_db()
+    rows = conn.execute("SELECT * FROM entries ORDER BY created_at DESC").fetchall()
+    
+    entries = []
+    for row in rows:
+        entry = dict(row)
+        # Deserialize JSON fields
+        for field in ["instagram_meta", "repos", "tags", "enrichment"]:
+            val = entry.get(field)
+            if val:
+                try:
+                    entry[field] = json.loads(val)
+                except (json.JSONDecodeError, TypeError):
+                    pass
+        entries.append(entry)
+    return entries
 
 def save_entry(entry: dict) -> int:
     """Insert an entry and return its doc_id."""
-    db = get_db()
-    return db.insert(entry)
+    conn = get_db()
+    doc_id = entry.get("id") or str(int(datetime.now().timestamp() * 1000))
+    entry["id"] = doc_id
+    
+    # Prepare data for insertion
+    fields = [
+        "doc_id", "created_at", "raw_url", "source_type", "instagram_meta",
+        "repos", "title", "summary", "verdict", "category", "tags",
+        "implementability", "work_relevance", "opencode_fit", "confidence",
+        "model_used", "enrichment"
+    ]
+    
+    values = []
+    for f in fields:
+        val = entry.get(f)
+        if f in ["instagram_meta", "repos", "tags", "enrichment"] and val is not None:
+            val = json.dumps(val)
+        values.append(val)
+        
+    placeholders = ", ".join(["?"] * len(fields))
+    query = f"INSERT OR REPLACE INTO entries ({', '.join(fields)}) VALUES ({placeholders})"
+    
+    conn.execute(query, values)
+    conn.commit()
+    return doc_id
 
-
-def delete_entry(doc_id: int):
+def delete_entry(doc_id: str):
     """Remove an entry by its doc_id."""
-    db = get_db()
-    db.remove(doc_ids=[doc_id])
+    conn = get_db()
+    conn.execute("DELETE FROM entries WHERE doc_id = ?", (str(doc_id),))
+    conn.commit()
 
-
-def search_entries(query: str, field: str = None) -> list:
+def search_entries(query: str, field: str = None) -> list[dict]:
     """Search entries; if field is None, search across title/summary/verdict/tags."""
-    from tinydb import Query
-    q = Query()
-    db = get_db()
-    all_entries = db.all()
-
+    conn = get_db()
     q_lower = query.lower()
-    results = []
-    for e in all_entries:
-        if field:
-            if q_lower in str(e.get(field, "")).lower():
-                results.append(e)
-        else:
-            if (
-                q_lower in e.get("title", "").lower()
-                or q_lower in e.get("summary", "").lower()
-                or q_lower in e.get("verdict", "").lower()
-                or any(q_lower in t.lower() for t in e.get("tags", []))
-            ):
-                results.append(e)
-    return results
-
+    
+    if field:
+        sql = f"SELECT * FROM entries WHERE LOWER({field}) LIKE ?"
+        params = [f"%{q_lower}%"]
+    else:
+        sql = """
+            SELECT * FROM entries 
+            WHERE LOWER(title) LIKE ? 
+               OR LOWER(summary) LIKE ? 
+               OR LOWER(verdict) LIKE ?
+               OR LOWER(tags) LIKE ?
+        """
+        params = [f"%{q_lower}%", f"%{q_lower}%", f"%{q_lower}%", f"%{q_lower}%"]
+    
+    rows = conn.execute(sql, params).fetchall()
+    
+    entries = []
+    for row in rows:
+        entry = dict(row)
+        for field in ["instagram_meta", "repos", "tags", "enrichment"]:
+            val = entry.get(field)
+            if val:
+                try:
+                    entry[field] = json.loads(val)
+                except (json.JSONDecodeError, TypeError):
+                    pass
+        entries.append(entry)
+    return entries
 
 def get_stats() -> dict:
     """Return aggregate statistics over the whole database."""
     entries = load_entries()
     if not entries:
         return {"total": 0}
-
+    
     from collections import Counter
     cats = Counter(e.get("category", "unknown") for e in entries)
     sources = Counter(e.get("source_type", "unknown") for e in entries)
@@ -66,10 +161,111 @@ def get_stats() -> dict:
     for e in entries:
         all_tags.extend(e.get("tags", []))
     top_tags = Counter(all_tags).most_common(10)
-
+    
     return {
         "total": len(entries),
         "categories": dict(cats),
         "sources": dict(sources),
         "top_tags": top_tags,
     }
+
+# ─── Jobs API ─────────────────────────────────────────────────────────────
+
+def enqueue_job(job_data: dict):
+    """Create a new job in the queue."""
+    conn = get_db()
+    job_id = job_data.get("id") or str(int(datetime.now().timestamp() * 1000))
+    
+    fields = [
+        "id", "raw_input", "source_type", "provider", "tier_override",
+        "base_url", "model_override", "run_enrich", "status", 
+        "error", "created_at", "updated_at", "entry_id"
+    ]
+    
+    values = []
+    now = datetime.now().isoformat()
+    for f in fields:
+        val = job_data.get(f)
+        if f == "id": val = job_id
+        if f == "created_at" or f == "updated_at": val = now
+        if f == "run_enrich" and val is None: val = 1 # Default to True
+        values.append(val)
+        
+    placeholders = ", ".join(["?"] * len(fields))
+    query = f"INSERT INTO jobs ({', '.join(fields)}) VALUES ({placeholders})"
+    
+    conn.execute(query, values)
+    conn.commit()
+    return job_id
+
+def claim_job() -> dict | None:
+    """Atomically claim a queued job."""
+    conn = get_db()
+    now = datetime.now().isoformat()
+    # Using SQLite's RETURNING clause for atomic claim (requires SQLite 3.35+)
+    query = """
+        UPDATE jobs 
+        SET status = 'running', updated_at = ?
+        WHERE id = (
+            SELECT id FROM jobs 
+            WHERE status = 'queued' 
+            ORDER BY created_at ASC 
+            LIMIT 1
+        )
+        RETURNING *
+    """
+    row = conn.execute(query, (now,)).fetchone()
+    if row:
+        conn.commit()
+        return dict(row)
+    return None
+
+def update_job_status(job_id: str, status: str, error: str = None, entry_id: str = None):
+    """Update job progress/status."""
+    conn = get_db()
+    now = datetime.now().isoformat()
+    
+    if error is not None:
+        conn.execute(
+            "UPDATE jobs SET status = ?, error = ?, updated_at = ? WHERE id = ?",
+            (status, error, now, job_id)
+        )
+    elif entry_id is not None:
+        conn.execute(
+            "UPDATE jobs SET status = ?, entry_id = ?, updated_at = ? WHERE id = ?",
+            (status, entry_id, now, job_id)
+        )
+    else:
+        conn.execute(
+            "UPDATE jobs SET status = ?, updated_at = ? WHERE id = ?",
+            (status, now, job_id)
+        )
+    conn.commit()
+
+def get_jobs_feed() -> list[dict]:
+    """Return all jobs for the UI."""
+    conn = get_db()
+    rows = conn.execute("SELECT * FROM jobs ORDER BY created_at DESC").fetchall()
+    return [dict(r) for r in rows]
+
+def retry_job(job_id: str):
+    """Move a failed job back to queued."""
+    conn = get_db()
+    conn.execute(
+        "UPDATE jobs SET status = 'queued', error = NULL, updated_at = ? WHERE id = ?",
+        (datetime.now().isoformat(), job_id)
+    )
+    conn.commit()
+
+def requeue_running_jobs():
+    """Recover stuck jobs on worker startup."""
+    conn = get_db()
+    conn.execute("UPDATE jobs SET status = 'queued' WHERE status = 'running'")
+    conn.commit()
+
+def truncate():
+    """Clear everything (used by UI debug/clear)."""
+    conn = get_db()
+    conn.execute("DELETE FROM entries")
+    conn.execute("DELETE FROM jobs")
+    conn.commit()

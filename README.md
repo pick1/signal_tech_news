@@ -29,7 +29,7 @@ Built with Streamlit, Ollama, and friends.
 ## Requirements
 
 - **Python 3.10+**
-- **Ollama** — with at least one model pulled (default: `qwen3:14b`)
+- **Ollama** — with at least one model pulled (default: `gpt-oss-20b`)
 - **Optional:** OpenAI-compatible API key for remote model support
 
 ## Quick Start
@@ -67,8 +67,8 @@ Configure model tiers in `app.py` under `MODEL_TIERS`:
 
 ```python
 MODEL_TIERS = {
-    "light":   {"ollama": "qwen3:latest",       "openai": "deepseek-v4-flash-free"},
-    "default": {"ollama": "qwen3:14b",          "openai": "deepseek-v4-flash-free"},
+    "light":   {"ollama": "gpt-oss-20b:latest",       "openai": "deepseek-v4-flash-free"},
+    "default": {"ollama": "gpt-oss-20b",          "openai": "deepseek-v4-flash-free"},
     "deep":    {"ollama": "deepseek-r1:14b",    "openai": "nemotron-3-super-free"},
 }
 ```

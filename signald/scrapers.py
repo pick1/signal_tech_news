@@ -279,6 +279,77 @@ def transcribe_video(video_url: str) -> str:
             pass
 
 
+from datetime import datetime
+
+# Matches og:description, e.g. 1,305 likes, 18 comments - get2ai on November 6, 2026: "caption".
+_IG_DESC_RE = re.compile(
+    r'^\s*(?P<likes>[\d.,]+[KkMm]?)\s+likes?,\s*'
+    r'(?P<comments>[\d.,]+[KkMm]?)\s+comments?\s*-\s*'
+    r'(?P<author>[\w.]+)\s+on\s+'
+    r'(?P<date>[A-Z][a-z]+ \d{1,2}, \d{4})\s*:\s*'
+    r'"(?P<caption>.*)"\.?\s*$',
+    re.DOTALL,
+)
+
+
+def _parse_ig_count(s: str) -> int:
+    """'1,305' -> 1305, '1.2K' -> 1200, '3M' -> 3000000."""
+    s = s.replace(",", "").strip()
+    mult = 1
+    if s[-1:].lower() == "k":
+        mult, s = 1_000, s[:-1]
+    elif s[-1:].lower() == "m":
+        mult, s = 1_000_000, s[:-1]
+    try:
+        return int(float(s) * mult)
+    except ValueError:
+        return 0
+
+
+def _parse_ig_meta_tags(html: str, shortcode: str):
+    """Parse Instagram page meta tags into (content, meta). None if nothing usable."""
+    soup = BeautifulSoup(html, "lxml")
+
+    def tag(*names):
+        for n in names:
+            t = soup.find("meta", attrs={"property": n}) or soup.find("meta", attrs={"name": n})
+            if t and t.get("content"):
+                return t["content"].strip()
+        return ""
+
+    desc = tag("og:description", "description", "twitter:description")
+    keywords = tag("keywords")
+    if not desc:
+        return None
+    meta = {"author": "", "date": "", "caption": "", "likes": 0, "comments_count": 0,
+            "is_video": False, "shortcode": shortcode, "source": "meta_tags"}
+    m = _IG_DESC_RE.match(desc)
+    if m:
+        meta["author"] = m["author"]
+        meta["caption"] = m["caption"].strip()
+        meta["likes"] = _parse_ig_count(m["likes"])
+        meta["comments_count"] = _parse_ig_count(m["comments"])
+        try:
+            meta["date"] = datetime.strptime(m["date"], "%B %d, %Y").date().isoformat()
+        except ValueError:
+            meta["date"] = m["date"]
+    else:
+        meta["caption"] = desc
+    if not meta["caption"]:
+        return None
+    parts = []
+    if meta["author"]:
+        parts.append(f"Author: @{meta['author']}")
+    if meta["date"]:
+        parts.append(f"Date: {meta['date']}")
+    parts.append("Caption:\n" + meta["caption"])
+    if meta["likes"]:
+        parts.append(f"Likes: {meta['likes']}  Comments: {meta['comments_count']}")
+    if keywords:
+        parts.append(f"Keywords: {keywords}")
+    return "\n\n".join(parts), meta
+
+
 def fetch_instagram_content(url: str) -> tuple[str, dict]:
     """Fetch Instagram post/reel metadata and optional audio transcript.
     Returns (content_for_llm, metadata_for_display).
@@ -385,19 +456,10 @@ def fetch_instagram_content(url: str) -> tuple[str, dict]:
             headers={"User-Agent": "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36"},
         )
         if resp.status_code == 200:
-            soup = BeautifulSoup(resp.text, "lxml")
-            parts = []
-            for meta_tag in soup.find_all("meta"):
-                prop = meta_tag.get("property", "") or meta_tag.get("name", "")
-                content = meta_tag.get("content", "")
-                if "title" in prop and content:
-                    parts.append(f"Title: {content}")
-                if "description" in prop and content and "title" not in prop:
-                    parts.append(f"Description: {content}")
-                if prop == "keywords" and content:
-                    parts.append(f"Keywords: {content}")
-            content = "\n".join(parts) if parts else f"[Instagram post {shortcode} -- could not extract content]"
-            return content, {}
+            parsed = _parse_ig_meta_tags(resp.text, shortcode)
+            if parsed:
+                return parsed
+            return f"[Instagram post {shortcode} -- could not extract content]", {}
     except Exception:
         pass
 
@@ -640,7 +702,9 @@ def detect_input_type(text: str) -> str:
 # ─── Vision-based Reel Card Extraction ───────────────────────────────────────
 
 def fetch_reel_cards_with_vision(url: str, vision_model: str = "qwen3.5:9b", progress_callback=None) -> tuple[str, dict]:
-    """Fetch Instagram carousel using instagrapi's resources (actual carousel structure in v3.0.14)."""
+    """Fetch Instagram carousel using instagrapi's resources (actual carousel structure in v3.0.14).
+    Falls back to fetch_instagram_content (yt-dlp + oEmbed + scrape) if login fails.
+    """
     import base64
     import io
     import logging
@@ -649,6 +713,7 @@ def fetch_reel_cards_with_vision(url: str, vision_model: str = "qwen3.5:9b", pro
 
     log = logging.getLogger("signal.scrapers")
 
+    # Try instagrapi login
     client = None
     try:
         from instagrapi import Client
@@ -658,6 +723,15 @@ def fetch_reel_cards_with_vision(url: str, vision_model: str = "qwen3.5:9b", pro
         client = Client()
         client.login(INSTAGRAM_USERNAME, INSTAGRAM_PASSWORD)
         log.info(f"✓ Logged in as {INSTAGRAM_USERNAME}")
+    except TypeError as e:
+        # Handle instagrapi bug: int(None) when ig-set-password-encryption-key-id header is missing
+        if "int() argument must be a string" in str(e) and "NoneType" in str(e):
+            log.warning(f"Instagram login failed due to instagrapi bug (missing encryption header): {e}")
+            log.info("Falling back to fetch_instagram_content (no-login method)")
+            return fetch_instagram_content(url)
+        else:
+            log.error(f"Instagram authentication failed (TypeError): {e}")
+            return f"[Instagram login failed: {e}]", {}
     except Exception as e:
         log.error(f"Instagram authentication failed: {e}")
         return f"[Instagram login failed: {e}]", {}
