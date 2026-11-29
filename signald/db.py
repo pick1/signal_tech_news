@@ -70,6 +70,7 @@ def load_entries() -> list[dict]:
     entries = []
     for row in rows:
         entry = dict(row)
+        entry["id"] = entry.get("doc_id")  # legacy key used by app/mcp
         # Deserialize JSON fields
         for field in ["instagram_meta", "repos", "tags", "enrichment"]:
             val = entry.get(field)
@@ -84,8 +85,8 @@ def load_entries() -> list[dict]:
 def save_entry(entry: dict) -> int:
     """Insert an entry and return its doc_id."""
     conn = get_db()
-    doc_id = entry.get("id") or str(int(datetime.now().timestamp() * 1000))
-    entry["id"] = doc_id
+    doc_id = str(entry.get("doc_id") or entry.get("id") or int(datetime.now().timestamp() * 1000))
+    entry["id"] = entry["doc_id"] = doc_id
     
     # Prepare data for insertion
     fields = [
@@ -108,6 +109,46 @@ def save_entry(entry: dict) -> int:
     conn.execute(query, values)
     conn.commit()
     return doc_id
+
+_JSON_FIELDS = ("instagram_meta", "repos", "tags", "enrichment")
+_ENTRY_COLS = ("created_at", "raw_url", "source_type", "instagram_meta", "repos", "title",
+               "summary", "verdict", "category", "tags", "implementability", "work_relevance",
+               "opencode_fit", "confidence", "model_used", "enrichment")
+
+
+def _row_to_entry(row) -> dict:
+    entry = dict(row)
+    entry["id"] = entry.get("doc_id")
+    for f in _JSON_FIELDS:
+        v = entry.get(f)
+        if v:
+            try:
+                entry[f] = json.loads(v)
+            except (json.JSONDecodeError, TypeError):
+                pass
+    return entry
+
+
+def get_entry(doc_id: str) -> dict | None:
+    """Fetch one entry by doc_id."""
+    row = get_db().execute("SELECT * FROM entries WHERE doc_id = ?", (str(doc_id),)).fetchone()
+    return _row_to_entry(row) if row else None
+
+
+def update_entry(doc_id: str, fields: dict) -> bool:
+    """Update known columns of one entry. Unknown keys are ignored. Returns True if a row changed."""
+    cols = [k for k in fields if k in _ENTRY_COLS]
+    if not cols:
+        return False
+    vals = [json.dumps(fields[k]) if k in _JSON_FIELDS and fields[k] is not None else fields[k] for k in cols]
+    conn = get_db()
+    cur = conn.execute(
+        f"UPDATE entries SET {', '.join(c + ' = ?' for c in cols)} WHERE doc_id = ?",
+        (*vals, str(doc_id)),
+    )
+    conn.commit()
+    return cur.rowcount == 1
+
 
 def delete_entry(doc_id: str):
     """Remove an entry by its doc_id."""
@@ -138,6 +179,7 @@ def search_entries(query: str, field: str = None) -> list[dict]:
     entries = []
     for row in rows:
         entry = dict(row)
+        entry["id"] = entry.get("doc_id")  # legacy key used by app/mcp
         for field in ["instagram_meta", "repos", "tags", "enrichment"]:
             val = entry.get(field)
             if val:

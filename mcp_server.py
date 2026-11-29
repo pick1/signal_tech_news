@@ -24,7 +24,7 @@ from pathlib import Path
 from datetime import datetime
 from typing import Optional
 
-from tinydb import TinyDB, Query
+from signald.db import load_entries, get_entry, update_entry
 from mcp.server.fastmcp import FastMCP
 
 from signald.db import load_entries, search_entries, get_stats, get_db
@@ -32,16 +32,12 @@ from signald.analyzer import analyze_content, run_enrichment, parse_json_result
 from signald.config import MODEL_TIERS, SOURCE_TIER, CAT_LABELS, CAT_COLORS
 
 PROJECT_DIR = Path(__file__).parent.resolve()
-DB_PATH = PROJECT_DIR / "data" / "signal.json"
 
 # ─── Server Setup ────────────────────────────────────────────────────────────
 mcp = FastMCP("SIGNAL — Tech Intelligence Digest")
 
 
 # ─── DB Helpers ──────────────────────────────────────────────────────────────
-def _get_db() -> TinyDB:
-    """Get a TinyDB instance (thread-safe reads)."""
-    return TinyDB(DB_PATH)
 
 
 # ─── Tools ───────────────────────────────────────────────────────────────────
@@ -60,8 +56,7 @@ def signal_list_entries(
         limit: Max entries to return (default 50)
         offset: Pagination offset
     """
-    db = _get_db()
-    entries = db.all()
+    entries = load_entries()
     # Sort newest first
     entries.sort(key=lambda x: x.get("created_at", ""), reverse=True)
 
@@ -99,9 +94,8 @@ def signal_search_entries(query: str, limit: int = 20) -> str:
         query: Search keyword (case-insensitive)
         limit: Max results to return
     """
-    db = _get_db()
     q = query.lower()
-    entries = db.all()
+    entries = load_entries()
     entries.sort(key=lambda x: x.get("created_at", ""), reverse=True)
 
     matches = []
@@ -138,9 +132,7 @@ def signal_get_entry(entry_id: str) -> str:
     Args:
         entry_id: The entry's string ID (e.g. '1779601758639')
     """
-    db = _get_db()
-    Entry = Query()
-    entry = db.get(Entry.id == entry_id)
+    entry = get_entry(entry_id)
     if not entry:
         return json.dumps({"error": f"Entry '{entry_id}' not found"})
     return json.dumps(entry, indent=2, default=str)
@@ -149,8 +141,7 @@ def signal_get_entry(entry_id: str) -> str:
 @mcp.tool()
 def signal_get_stats() -> str:
     """Get summary statistics about the intelligence feed."""
-    db = _get_db()
-    entries = db.all()
+    entries = load_entries()
 
     categories = {}
     source_types = {}
@@ -197,8 +188,7 @@ def signal_export(format: str = "json") -> str:
     Args:
         format: 'json' or 'markdown'
     """
-    db = _get_db()
-    entries = db.all()
+    entries = load_entries()
     entries.sort(key=lambda x: x.get("created_at", ""), reverse=True)
 
     if format == "json":
@@ -259,16 +249,14 @@ def signal_enrich_entry(entry_id: str) -> str:
     Args:
         entry_id: The entry's string ID (e.g. '1779601758639')
     """
-    db = _get_db()
-    Entry = Query()
-    entry = db.get(Entry.id == entry_id)
+    entry = get_entry(entry_id)
     if not entry:
         return json.dumps({"error": f"Entry '{entry_id}' not found"})
 
     # Get the raw content — stored content or summary
     content = entry.get("_raw_content", "")
     if not content:
-        content = entry.get("summary", "") + "\n" + entry.get("verdict", "")
+        content = (entry.get("summary") or "") + "\n" + (entry.get("verdict") or "")
 
     result = run_enrichment(content, entry, "ollama")
     if result is None:
@@ -276,7 +264,7 @@ def signal_enrich_entry(entry_id: str) -> str:
 
     # Save enrichment to the entry in DB
     entry["enrichment"] = result
-    db.update(entry, Entry.id == entry_id)
+    update_entry(entry_id, {"enrichment": entry["enrichment"]})
 
     return json.dumps(result, indent=2, default=str)
 
