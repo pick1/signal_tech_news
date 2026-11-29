@@ -6,7 +6,7 @@ from pathlib import Path
 
 # ─── Paths ───────────────────────────────────────────────────────────────────
 PROJECT_DIR = Path(__file__).resolve().parent.parent
-DB_PATH = PROJECT_DIR / "data" / "signal.json"
+DB_PATH = PROJECT_DIR / "data" / "signal.db"
 DB_PATH.parent.mkdir(exist_ok=True)
 
 PASSWORD_FILE = PROJECT_DIR / "data" / ".password_hash"

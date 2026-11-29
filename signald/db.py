@@ -159,7 +159,7 @@ def get_stats() -> dict:
     sources = Counter(e.get("source_type", "unknown") for e in entries)
     all_tags = []
     for e in entries:
-        all_tags.extend(e.get("tags", []))
+        all_tags.extend(e.get("tags") or [])
     top_tags = Counter(all_tags).most_common(10)
     
     return {
@@ -198,27 +198,52 @@ def enqueue_job(job_data: dict):
     conn.commit()
     return job_id
 
+#def claim_job() -> dict | None:
+#    """Atomically claim a queued job."""
+#    conn = get_db()
+#    now = datetime.now().isoformat()
+#    # Using SQLite's RETURNING clause for atomic claim (requires SQLite 3.35+)
+#    query = """
+#        UPDATE jobs 
+#        SET status = 'running', updated_at = ?
+#        WHERE id = (
+#            SELECT id FROM jobs 
+#            WHERE status = 'queued' 
+#            ORDER BY created_at ASC 
+#            LIMIT 1
+#        )
+#        RETURNING *
+#    """
+#    row = conn.execute(query, (now,)).fetchone()
+#    if row:
+#        conn.commit()
+#        return dict(row)
+#    return None
+
 def claim_job() -> dict | None:
-    """Atomically claim a queued job."""
+    """Atomically claim a queued job (SQLite < 3.35 compatible, no RETURNING)."""
     conn = get_db()
-    now = datetime.now().isoformat()
-    # Using SQLite's RETURNING clause for atomic claim (requires SQLite 3.35+)
-    query = """
-        UPDATE jobs 
-        SET status = 'running', updated_at = ?
-        WHERE id = (
-            SELECT id FROM jobs 
-            WHERE status = 'queued' 
-            ORDER BY created_at ASC 
-            LIMIT 1
+    for _ in range(5):  # retry if another worker wins the race
+        cand = conn.execute(
+            "SELECT id FROM jobs WHERE status = 'queued' "
+            "ORDER BY created_at ASC LIMIT 1"
+        ).fetchone()
+        if cand is None:
+            return None
+        job_id = cand[0]
+        now = datetime.now().isoformat()
+        cur = conn.execute(
+            "UPDATE jobs SET status = 'running', updated_at = ? "
+            "WHERE id = ? AND status = 'queued'",
+            (now, job_id),
         )
-        RETURNING *
-    """
-    row = conn.execute(query, (now,)).fetchone()
-    if row:
-        conn.commit()
-        return dict(row)
+        if cur.rowcount == 1:
+            row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+            conn.commit()
+            return dict(row)
+        conn.commit()  # lost the race; release and retry
     return None
+
 
 def update_job_status(job_id: str, status: str, error: str = None, entry_id: str = None):
     """Update job progress/status."""

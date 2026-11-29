@@ -22,7 +22,13 @@ from signald.config import (
     CAT_COLORS,
     CAT_LABELS,
 )
-from signald.db import get_db, load_entries, save_entry, delete_entry
+from signald.db import get_db, load_entries, save_entry, delete_entry, enqueue_job, get_jobs_feed, retry_job, truncate
+from signald.pipeline import run_pipeline, PipelineError
+import html as _html
+
+def _safe(s) -> str:
+    """Escape model text for card HTML; encode $ so markdown does not render LaTeX."""
+    return _html.escape(str(s or "")).replace("$", "&#36;")
 from signald.auth import is_password_set, verify_password, set_password
 from signald.scrapers import (
     fetch_reel_cards_with_vision,
@@ -110,9 +116,9 @@ def render_card(entry, color, label, conf, tags, date, model_used=''):
         topic_tags += '<span class="tag" style="color:#7070a0;border-color:#353550">' + t + '</span>'
 
     repo_tags = ""
-    for r in entry.get("repos", []):
-        name = r.get("full_name", "")
-        url = r.get("url", "")
+    for r in entry.get("repos") or []:
+        name = r.get("full_name") or ""
+        url = r.get("url") or ""
         if name:
             href = f' href="{url}" target="_blank"' if url else ""
             repo_tags += '<a' + href + '><span class="tag" style="color:#44ff88;border-color:#44ff8833;background:rgba(68,255,136,0.05)">' + name + '</span></a>'
@@ -122,13 +128,13 @@ def render_card(entry, color, label, conf, tags, date, model_used=''):
     raw_url = entry.get("raw_url")
 
     next_steps_html = ""
-    for s in entry.get("next_steps", []):
+    for s in entry.get("next_steps") or []:
         next_steps_html += "▸ " + str(s) + "<br>"
     if not next_steps_html:
         next_steps_html = "none"
 
     opencode_fit = entry.get("opencode_fit", "not analyzed")
-    verdict      = entry.get("verdict", "")
+    verdict      = entry.get("verdict") or ""
 
     # Laya verdict badge
     laya_badge_html = ""
@@ -144,13 +150,13 @@ def render_card(entry, color, label, conf, tags, date, model_used=''):
         conf_pct = round(laya_conf * 100)
         laya_badge_html = f'<span class="tag" style="color:{laya_color};border-color:{laya_color}33;background:rgba({laya_color[1:3]},{laya_color[3:5]},{laya_color[5:7]},0.1)">LAYA · {laya_decision.upper()} · {conf_pct}%</span>'
 
-    summary      = entry.get("summary", "")
-    impl         = entry.get("implementability", "")
-    work_rel     = entry.get("work_relevance", "")
+    summary      = entry.get("summary") or ""
+    impl         = entry.get("implementability") or ""
+    work_rel     = entry.get("work_relevance") or ""
     title = entry.get("title", "Untitled")
 
     # ── AI copy prompt ──────────────────────────────────────────────────────
-    next_steps_raw = entry.get("next_steps", [])
+    next_steps_raw = entry.get("next_steps") or []
     ai_prompt = (
         f"{title}\n\n"
         f"Summary: {summary}\n\n"
@@ -170,12 +176,12 @@ def render_card(entry, color, label, conf, tags, date, model_used=''):
         f'\U0001f4cb Copy</button>'
     )
 
-    enrichment_data = entry.get("enrichment", {}) or {}
+    enrichment_data = entry.get("enrichment") or {}
     enrichment_html = ""
     if enrichment_data and enrichment_data.get("github_results"):
         gh = enrichment_data["github_results"]
-        findings = enrichment_data.get("key_findings", [])
-        resources = enrichment_data.get("resources", [])
+        findings = enrichment_data.get("key_findings") or []
+        resources = enrichment_data.get("resources") or []
         enrich_time = enrichment_data.get("enrichment_time", 0)
 
         lines = ['<div style="margin-top:12px;background:#0f0f18;border:1px solid #33cc6633;border-radius:8px;padding:12px 14px">'
@@ -187,8 +193,8 @@ def render_card(entry, color, label, conf, tags, date, model_used=''):
             if "name" not in r:
                 continue
             stars = r.get("stars", 0)
-            desc = (r.get("description", "") or "")[:120]
-            lang = r.get("language", "")
+            desc = (r.get("description") or "")[:120]
+            lang = r.get("language") or ""
             lang_tag = f'<span style="color:#7070a0;font-size:10px;margin-left:4px">{lang}</span>' if lang else ""
             star_str = f'\U00002b50 {stars}' if stars else ""
             repo_items.append(
@@ -212,9 +218,9 @@ def render_card(entry, color, label, conf, tags, date, model_used=''):
         if resources:
             lines.append('<div style="margin-top:8px"><span style="color:#33cc66;font-size:11px;font-weight:600">\U0001f517 Resources</span></div>')
             for r in resources[:3]:
-                name = r.get("name", r.get("url", ""))
-                url = r.get("url", "")
-                desc = (r.get("description", "") or "")[:100]
+                name = r.get("name") or r.get("url") or ""
+                url = r.get("url") or ""
+                desc = (r.get("description") or "")[:100]
                 lines.append(
                     f'<div style="margin:3px 0;font-size:11px">'
                     f'<a href="{url}" target="_blank" style="color:#44aaff">{name}</a>'
@@ -228,9 +234,9 @@ def render_card(entry, color, label, conf, tags, date, model_used=''):
     instagram_html = ""
     meta = entry.get("instagram_meta")
     if meta:
-        author = meta.get("author", "")
+        author = meta.get("author") or ""
         likes = meta.get("likes", 0)
-        caption = (meta.get("caption", "") or "")[:80]
+        caption = (meta.get("caption") or "")[:80]
         is_video = meta.get("is_video", False)
         has_transcript = bool(meta.get("transcript")) and not meta["transcript"].startswith("[transcription error")
         bits = []
@@ -252,20 +258,20 @@ def render_card(entry, color, label, conf, tags, date, model_used=''):
         '<div class="card-title">' + title + '</div>'
         '<div style="margin-bottom:10px">' + cat_tag + src_tag + repo_tags + topic_tags + laya_badge_html + '</div>'
         + instagram_html +
-        '<div class="section-text" style="margin-bottom:12px">' + summary + '</div>'
+        '<div class="section-text" style="margin-bottom:12px">' + _safe(summary) + '</div>'
         '<div style="display:flex;gap:16px;margin-bottom:12px">'
           '<div style="flex:1;background:#0a0a0f;border:1px solid #252535;border-radius:8px;padding:10px 12px">'
             '<div class="section-label">Implementability</div>'
-            '<div class="section-text">' + impl + '</div>'
+            '<div class="section-text">' + _safe(impl) + '</div>'
           '</div>'
           '<div style="flex:1;background:#0a0a0f;border:1px solid #252535;border-radius:8px;padding:10px 12px">'
             '<div class="section-label">Work Relevance</div>'
-            '<div class="section-text">' + work_rel + '</div>'
+            '<div class="section-text">' + _safe(work_rel) + '</div>'
           '</div>'
         '</div>'
         '<div style="background:#0a0a0f;border:1px solid #252535;border-radius:8px;padding:10px 14px;margin-bottom:10px">'
           '<div class="section-label">Verdict</div>'
-          '<div class="verdict-text">' + verdict + '</div>'
+          '<div class="verdict-text">' + _safe(verdict) + '</div>'
         '</div>'
         '<div style="display:flex;gap:16px;margin-bottom:10px">'
           '<div style="flex:1;background:#0a0a0f;border:1px solid #353550;border-radius:8px;padding:10px 12px">'
@@ -380,6 +386,7 @@ with st.sidebar:
         "Auto-detect", "Article", "URL", "Instagram", "Tweet", "Newsletter", "Note"
     ])
     analyze_btn = st.button("ANALYZE", use_container_width=True, type="primary")
+    run_inline = st.checkbox("Run inline (debug)", value=False, help="Bypass the worker queue and run in this browser session")
 
     st.divider()
 
@@ -403,22 +410,22 @@ with st.sidebar:
                 continue
             md_lines += ["## " + label, ""]
             for e in group:
-                steps = "\n".join("- " + s for s in e.get("next_steps", []))
-                raw_exp_conf = e.get("confidence", 0.8)
+                steps = "\n".join("- " + s for s in (e.get("next_steps") or []))
+                raw_exp_conf = e.get("confidence") or 0.8
                 if isinstance(raw_exp_conf, str):
                     try:
                         raw_exp_conf = float(raw_exp_conf)
                     except ValueError:
                         raw_exp_conf = 0.8
                 md_lines += [
-                    "### " + e.get("title", "Untitled"),
-                    "**Tags:** " + ", ".join(e.get("tags", [])) + " | **Date:** " + e.get("created_at", "")[:10],
-                    "", e.get("summary", ""), "",
-                    "**Implementability:** " + e.get("implementability", ""),
-                    "**Work Relevance:** " + e.get("work_relevance", ""),
-                    "**Verdict:** _" + e.get("verdict", "") + "_",
+                    "### " + (e.get("title") or "Untitled"),
+                    "**Tags:** " + ", ".join((e.get("tags") or [])) + " | **Date:** " + (e.get("created_at") or "")[:10],
+                    "", (e.get("summary") or ""), "",
+                    "**Implementability:** " + (e.get("implementability") or ""),
+                    "**Work Relevance:** " + (e.get("work_relevance") or ""),
+                    "**Verdict:** _" + (e.get("verdict") or "") + "_",
                     "**Next Steps:**\n" + steps,
-                    "**OpenCode Fit:** " + e.get("opencode_fit", ""),
+                    "**OpenCode Fit:** " + (e.get("opencode_fit") or ""),
                     "**Confidence:** " + str(round(raw_exp_conf * 100)) + "%",
                     "", "---", ""
                 ]
@@ -430,7 +437,7 @@ with st.sidebar:
                            use_container_width=True)
         if st.button("Clear All", use_container_width=True):
             if st.session_state.get("confirm_clear"):
-                get_db().truncate()
+                truncate()
                 st.session_state.confirm_clear = False
                 st.rerun()
             else:
@@ -441,89 +448,75 @@ with st.sidebar:
 # ─── ANALYSIS TRIGGER ─────────────────────────────────────────────────────────
 if analyze_btn and input_text.strip():
     raw_input = input_text.strip()
-    detected = detect_input_type(raw_input) if source_override == "Auto-detect" else source_override.lower()
+    src_type = "auto-detect" if source_override == "Auto-detect" else source_override.lower()
 
-    content = raw_input
-    fetch_notice = None
-    instagram_meta = None
-    repo_data = []
-
-    if re.match(r"https?://", raw_input):
-        if detected == "instagram":
-            if is_instagram_carousel(raw_input):
-                # Multi-card carousel → Use vision analysis
-                with st.spinner("Fetching carousel with vision analysis..."):
-                    content, instagram_meta = fetch_reel_cards_with_vision(raw_input)
-                    notice_parts = ["Fetched carousel with vision"]
-            else:
-                # Single video/image → Use yt-dlp for audio transcription
-                with st.spinner("Fetching Instagram post..."):
-                    content, instagram_meta = fetch_instagram_content(raw_input)
-                    notice_parts = ["Fetched Instagram post"]
-            
-            if instagram_meta:
-                m = instagram_meta
-                if m.get("is_carousel"):
-                    notice_parts.append(f"{len(m.get('cards', []))} cards")
-                if m.get("is_video"):
-                    notice_parts.append("reel")
-                if m.get("transcript") and not m["transcript"].startswith("[transcription error"):
-                    notice_parts.append("audio transcript")
-            fetch_notice = " · ".join(notice_parts) + f" ({len(content)} chars)"
-
-            # Refuse to analyze failed Instagram fetches
-            if content.startswith("["):
-                st.error(f"Couldn't fetch Instagram content: {content[:200]}")
-                st.stop()
-
-        else:
-            with st.spinner("Fetching " + raw_input[:60] + "..."):
-                content = fetch_url_content(raw_input)
-                fetch_notice = "Fetched " + str(len(content)) + " chars from URL"
-
-            # Refuse to analyze a URL, an error string, or a near-empty page
-            if (not content or content.startswith("[Could not")
-                    or content.strip() == raw_input or len(content) < 800):
-                st.error(f"Couldn't get article text ({len(content or '')} chars). "
-                         "Paste the article body instead of the URL.")
-                st.stop()
-
-    # Scan all content for repo references and auto-fetch metadata
-    if content and not content.startswith("[Could not"):
-        enriched, repo_data = enrich_with_repos(content, raw_input)
-        if repo_data:
-            content = enriched
-            n = len(repo_data)
-            fetch_notice = (fetch_notice or "Ready") + f" · {n} repo{'s' if n > 1 else ''} found"
-
-    with st.spinner("Analyzing via provider chain..."):
-        try:
-            result = analyze_content(
-                content, detected, provider, tier_override,
-                base_url=base_url, model_override=model_override, api_key=api_key,
-            )
-            enrichment = run_enrichment(content, result, provider) if run_enrich else None
-            entry = {
-                "id": str(int(time.time() * 1000)),
-                "created_at": datetime.now().isoformat(),
-                "raw_url": raw_input if re.match(r"https?://", raw_input) else None,
-                "source_type": detected,
-                "instagram_meta": instagram_meta,
-                "repos": repo_data,
-                **result,
-                "enrichment": enrichment or {},
-                "model_used": result.get("_model_used", "unknown"),
-            }
-            save_entry(entry)
-            if fetch_notice:
-                st.toast(fetch_notice, icon="✅")
-            st.toast("Entry added to feed", icon="📥")
-            st.rerun()
-        except Exception as e:
-            st.error("Analysis failed: " + str(e))
+    if run_inline:
+        with st.spinner("Running pipeline inline..."):
+            try:
+                entry, notices = run_pipeline(
+                    raw_input, source_type=src_type, provider=provider,
+                    tier_override=tier_override, base_url=base_url,
+                    model_override=model_override, run_enrich=run_enrich,
+                    api_key=api_key, log=lambda m: None,
+                )
+                save_entry(entry)
+                for n in notices:
+                    st.toast(n, icon="✅")
+                st.toast("Entry added to feed", icon="📥")
+                st.rerun()
+            except PipelineError as e:
+                st.error(str(e))
+            except Exception as e:
+                st.error("Analysis failed: " + str(e))
+    else:
+        job_id = enqueue_job({
+            "raw_input": raw_input,
+            "source_type": src_type,
+            "provider": provider,
+            "tier_override": tier_override,
+            "base_url": base_url,
+            "model_override": model_override,
+            "run_enrich": 1 if run_enrich else 0,
+            "status": "queued",
+        })
+        st.toast(f"Queued job {job_id}", icon="🕒")
 
 elif analyze_btn:
     st.sidebar.warning("Paste some content first.")
+
+
+# ─── JOBS PANEL ───────────────────────────────────────────────────────────────
+_STATUS_ICON = {"queued": "🕒", "running": "⚙️", "done": "✅", "failed": "❌"}
+
+
+@st.fragment(run_every="3s")
+def jobs_panel():
+    jobs = get_jobs_feed() or []
+    active = [j for j in jobs if j.get("status") in ("queued", "running")]
+    failed = [j for j in jobs if j.get("status") == "failed"][:5]
+
+    done_n = sum(1 for j in jobs if j.get("status") == "done")
+    prev = st.session_state.get("_jobs_done_n")
+    st.session_state["_jobs_done_n"] = done_n
+    if prev is not None and done_n > prev:
+        st.rerun(scope="app")
+
+    if not active and not failed:
+        return
+    st.markdown("**Processing**")
+    for j in active:
+        st.caption(f"{_STATUS_ICON.get(j.get('status'), '•')} "
+                   f"{(j.get('raw_input') or '')[:48]}")
+    for j in failed:
+        c1, c2 = st.columns([4, 1])
+        c1.caption(f"❌ {(j.get('raw_input') or '')[:40]} — {(j.get('error') or '')[:80]}")
+        if c2.button("↻", key=f"retry_{j['id']}", help="Retry"):
+            retry_job(j["id"])
+            st.rerun()
+
+
+with st.sidebar:
+    jobs_panel()
 
 
 # ─── MAIN FEED ────────────────────────────────────────────────────────────────
@@ -534,10 +527,10 @@ if cat_filter:
 if search_query:
     q = search_query.lower()
     entries = [e for e in entries if
-               q in e.get("title", "").lower() or
-               q in e.get("summary", "").lower() or
-               q in e.get("verdict", "").lower() or
-               any(q in t.lower() for t in e.get("tags", []))]
+               q in (e.get("title") or "").lower() or
+               q in (e.get("summary") or "").lower() or
+               q in (e.get("verdict") or "").lower() or
+               any(q in t.lower() for t in (e.get("tags") or []))]
 
 all_entries = load_entries()
 
@@ -569,7 +562,7 @@ with feed_col:
     if not entries:
         st.info("Feed is empty. Paste an article, URL, or post in the sidebar and hit Analyze.")
     else:
-        for entry in entries:
+        for index, entry in enumerate(entries):
             cat    = entry.get("category", "watch")
             color  = CAT_COLORS.get(cat, "#888")
             label  = CAT_LABELS.get(cat, cat)
@@ -580,13 +573,13 @@ with feed_col:
                 except ValueError:
                     raw_conf = 0.8
             conf = round(raw_conf * 100)
-            tags   = entry.get("tags", [])
-            date   = entry.get("created_at", "")[:10]
-            doc_id = entry.doc_id
+            tags   = entry.get("tags") or []
+            date   = (entry.get("created_at") or "")[:10]
+            doc_id = entry.get("doc_id")
 
             st.markdown(render_card(entry, color, label, conf, tags, date, entry.get('model_used', '')), unsafe_allow_html=True)
 
-            if st.button("Delete", key="del_" + str(doc_id), help="Remove this entry"):
+            if st.button("Delete", key=f"del_{doc_id}_{index}", help="Remove this entry"):
                 delete_entry(doc_id)
                 st.rerun()
 
