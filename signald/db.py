@@ -267,26 +267,55 @@ def update_job_status(job_id: str, status: str, error: str = None, entry_id: str
         )
     conn.commit()
 
-def get_jobs_feed() -> list[dict]:
-    """Return all jobs for the UI."""
+MAX_ATTEMPTS = 3
+
+
+def _ensure_jobs_attempts(conn):
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(jobs)")}
+    if "attempts" not in cols:
+        conn.execute("ALTER TABLE jobs ADD COLUMN attempts INTEGER DEFAULT 0")
+        conn.commit()
+
+
+def get_jobs_feed(limit: int = 50) -> list[dict]:
+    """Return recent jobs for the UI."""
     conn = get_db()
-    rows = conn.execute("SELECT * FROM jobs ORDER BY created_at DESC").fetchall()
+    rows = conn.execute(
+        "SELECT * FROM jobs ORDER BY created_at DESC LIMIT ?", (limit,)
+    ).fetchall()
     return [dict(r) for r in rows]
 
+
 def retry_job(job_id: str):
-    """Move a failed job back to queued."""
+    """Move a failed job back to queued (manual retry resets the attempt count)."""
     conn = get_db()
+    _ensure_jobs_attempts(conn)
     conn.execute(
-        "UPDATE jobs SET status = 'queued', error = NULL, updated_at = ? WHERE id = ?",
-        (datetime.now().isoformat(), job_id)
+        "UPDATE jobs SET status = 'queued', error = NULL, attempts = 0, updated_at = ? WHERE id = ?",
+        (datetime.now().isoformat(), job_id),
     )
     conn.commit()
 
+
 def requeue_running_jobs():
-    """Recover stuck jobs on worker startup."""
+    """On worker startup: jobs left 'running' were interrupted (likely killed the worker).
+    Count the attempt; requeue if under MAX_ATTEMPTS, otherwise mark failed."""
     conn = get_db()
+    _ensure_jobs_attempts(conn)
+    now = datetime.now().isoformat()
+    conn.execute(
+        "UPDATE jobs SET attempts = COALESCE(attempts, 0) + 1, updated_at = ? WHERE status = 'running'",
+        (now,),
+    )
+    conn.execute(
+        "UPDATE jobs SET status = 'failed', "
+        "error = 'Interrupted ' || attempts || 'x (worker died mid-job); not auto-retrying', updated_at = ? "
+        "WHERE status = 'running' AND attempts >= ?",
+        (now, MAX_ATTEMPTS),
+    )
     conn.execute("UPDATE jobs SET status = 'queued' WHERE status = 'running'")
     conn.commit()
+
 
 def truncate():
     """Clear everything (used by UI debug/clear)."""
