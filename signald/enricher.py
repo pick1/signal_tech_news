@@ -43,11 +43,11 @@ def _call_llm_direct(prompt: str, label: str) -> dict | list:
         },
         {
             "label": "xavier",
-            "url": "http://192.168.1.110:8080/v1/chat/completions",
+            "url": "http://192.168.1.242:8080/v1/chat/completions",
             "key": "",
             "model": "gpt-oss-20b",
             "max_tokens": 1024,
-            "timeout": 5,
+            "timeout": 90,
         },
     ]
 

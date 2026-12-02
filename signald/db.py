@@ -231,6 +231,7 @@ def enqueue_job(job_data: dict):
         if f == "id": val = job_id
         if f == "created_at" or f == "updated_at": val = now
         if f == "run_enrich" and val is None: val = 1 # Default to True
+        if f == "status" and val is None: val = "queued"
         values.append(val)
         
     placeholders = ", ".join(["?"] * len(fields))

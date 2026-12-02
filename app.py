@@ -55,17 +55,332 @@ st.set_page_config(
 
 st.markdown("""
 <style>
-@import url('https://fonts.googleapis.com/css2?family=Syne:wght@700;800&family=DM+Mono:ital,wght@0,300;0,400;1,300&display=swap');
-html, body, [class*="css"] { font-family: 'DM Mono', monospace; }
-.signal-header { font-family: 'Syne', sans-serif; font-size: 28px; font-weight: 800; color: #00ff88; letter-spacing: 0.15em; text-shadow: 0 0 30px rgba(0,255,136,0.4); margin-bottom: 0; }
-.signal-sub { font-size: 10px; letter-spacing: 0.3em; color: #404060; text-transform: uppercase; margin-top: 0; }
-.card { background: #111118; border: 1px solid #252535; border-radius: 12px; padding: 18px 20px; margin-bottom: 14px; border-left-width: 3px; }
-.card-title { font-family: 'Syne', sans-serif; font-size: 17px; font-weight: 700; margin-bottom: 8px; }
-.tag { display: inline-block; padding: 2px 10px; border-radius: 20px; font-size: 10px; letter-spacing: 0.1em; text-transform: uppercase; border: 1px solid; margin-right: 4px; margin-bottom: 4px; }
-.section-label { font-size: 9px; letter-spacing: 0.2em; text-transform: uppercase; color: #404060; margin-bottom: 4px; }
-.section-text { font-size: 12px; color: #9090b0; line-height: 1.6; }
-.verdict-text { font-style: italic; font-size: 13px; color: #e8e8f0; line-height: 1.6; }
- </style>""", unsafe_allow_html=True)
+@import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&display=swap');
+
+:root {
+  /* Graphite dark ramp */
+  --bg-deep:      #0f0f10;
+  --bg-page:      #141415;
+  --bg-card:      #19191b;
+  --bg-raised:    #232325;
+  --hairline:     rgba(237,237,237,0.08);
+  --text-primary: #ededed;
+  --text-secondary: #a1a1a6;
+  --text-muted:   #85858b;
+  /* Accent - green from the world (terminal, code) */
+  --accent:       #00cc66;
+  --accent-dim:   rgba(0,204,102,0.15);
+  --accent-strong: #00aa55;
+  /* Category accents (from CAT_COLORS) */
+  --cat-viable:     #00ff88;
+  --cat-work:       #4488ff;
+  --cat-vaporware:  #ff4466;
+  --cat-redundant:  #ffaa00;
+  --cat-watch:      #aa66ff;
+  --cat-mixed:      #88ddff;
+}
+
+/* Base */
+html, body, [class*="css"] {
+  font-family: 'IBM Plex Mono', monospace;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--text-primary);
+  background: var(--bg-page);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Header / Wordmark */
+.signal-wordmark {
+  font-size: 16px;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  color: var(--text-primary);
+  margin: 0;
+}
+.signal-wordmark .accent-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  margin-right: 8px;
+  vertical-align: middle;
+}
+
+/* Sidebar density */
+.stSidebar .stMarkdown, .stSidebar .stText, .stSidebar .stCaption {
+  font-size: 13px;
+  line-height: 1.5;
+}
+.stSidebar [data-testid="stVerticalBlock"] > div {
+  gap: 4px;
+}
+.stSidebar .stButton > button {
+  height: 32px;
+  padding: 0 12px;
+  font-size: 12px;
+  font-weight: 500;
+}
+.stSidebar .stSelectbox, .stSidebar .stTextArea, .stSidebar .stMultiSelect {
+  font-size: 13px;
+}
+
+/* Card */
+.card {
+  background: var(--bg-card);
+  border: 1px solid var(--hairline);
+  border-radius: 14px;
+  padding: 20px 24px;
+  margin-bottom: 16px;
+  border-left: 3px solid var(--accent);
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+.card:hover {
+  border-color: rgba(237,237,237,0.15);
+  background: var(--bg-raised);
+}
+
+.card-title {
+  font-size: 15px;
+  font-weight: 500;
+  line-height: 1.3;
+  color: var(--text-primary);
+  margin: 0 0 12px 0;
+  letter-spacing: 0;
+}
+
+/* Tags - quiet, no uppercase, no emoji */
+.tag-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+.tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 400;
+  line-height: 1;
+  letter-spacing: 0;
+  text-transform: none;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+.tag.cat { color: var(--text-primary); border-color: var(--hairline); }
+.tag.src { color: var(--text-muted); border-color: var(--hairline); }
+.tag.repo { color: var(--accent); border-color: var(--accent-dim); background: var(--accent-dim); }
+.tag.topic { color: var(--text-muted); border-color: var(--hairline); }
+.tag.laya {
+  font-variant-numeric: tabular-nums;
+}
+.tag.confidence {
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+  border-color: var(--hairline);
+}
+
+/* Section blocks */
+.section-block {
+  background: var(--bg-deep);
+  border: 1px solid var(--hairline);
+  border-radius: 10px;
+  padding: 12px 14px;
+  margin-bottom: 10px;
+}
+.section-block.dual { width: 100%; }
+
+.section-label {
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  text-transform: none;
+  color: var(--text-muted);
+  margin: 0 0 6px 0;
+}
+.section-text {
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--text-secondary);
+  margin: 0;
+}
+.verdict-text {
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--text-primary);
+  font-style: normal;
+  font-weight: 400;
+}
+
+/* Confidence bar - signature detail */
+.confidence-wrap {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 4px;
+}
+.confidence-bar-bg {
+  flex: 1;
+  height: 4px;
+  background: var(--bg-deep);
+  border-radius: 2px;
+  overflow: hidden;
+}
+.confidence-bar-fill {
+  height: 100%;
+  background: var(--accent);
+  border-radius: 2px;
+  transition: width 300ms ease-out;
+}
+
+/* Copy button */
+.sl-copy-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--hairline);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  font-family: inherit;
+  cursor: pointer;
+  transition: border-color 120ms ease, color 120ms ease, background-color 120ms ease;
+}
+.sl-copy-btn:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.sl-copy-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.sl-copy-btn.copied {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+/* Source link */
+.source-link {
+  color: var(--text-muted);
+  text-decoration: none;
+  font-size: 11px;
+  transition: color 120ms ease;
+}
+.source-link:hover { color: var(--accent); }
+
+/* Model badge */
+.model-badge {
+  font-size: 10px;
+  color: var(--text-muted);
+  letter-spacing: 0.02em;
+  margin-top: 8px;
+}
+
+/* Enrichment panel */
+.enrichment-panel {
+  background: var(--bg-deep);
+  border: 1px solid var(--hairline);
+  border-radius: 10px;
+  padding: 14px 16px;
+  margin-top: 12px;
+}
+.enrich-header {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--accent);
+  margin-bottom: 10px;
+  letter-spacing: 0.02em;
+}
+.enrich-repo {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 12px;
+  margin: 6px 0;
+}
+.enrich-repo-name { color: var(--text-primary); text-decoration: none; }
+.enrich-repo-name:hover { color: var(--accent); }
+.enrich-repo-meta { color: var(--text-muted); font-size: 11px; }
+.enrich-repo-desc { color: var(--text-secondary); font-size: 11px; margin-top: 2px; }
+.enrich-finding { color: var(--text-secondary); font-size: 11px; margin: 3px 0; padding-left: 14px; position: relative; }
+.enrich-finding::before { content: "▸"; position: absolute; left: 0; color: var(--text-muted); }
+.enrich-resource { color: var(--text-secondary); font-size: 11px; margin: 3px 0; }
+.enrich-resource a { color: var(--text-primary); text-decoration: none; }
+.enrich-resource a:hover { color: var(--accent); }
+.enrich-time { font-size: 10px; color: var(--text-muted); margin-top: 8px; }
+
+/* Instagram meta line */
+.instagram-meta {
+  font-size: 11px;
+  color: var(--text-muted);
+  margin-bottom: 10px;
+}
+.instagram-meta .tag { font-size: 10px; }
+
+/* Metrics row */
+.metric-row {
+  display: flex;
+  gap: 16px;
+  margin-bottom: 16px;
+}
+.metric-box {
+  flex: 1;
+  background: var(--bg-card);
+  border: 1px solid var(--hairline);
+  border-radius: 12px;
+  padding: 16px 20px;
+  text-align: center;
+}
+.metric-value {
+  font-size: 28px;
+  font-weight: 500;
+  line-height: 1;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+.metric-label {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-muted);
+  letter-spacing: 0.02em;
+  margin-top: 6px;
+  text-transform: none;
+}
+
+/* Feed header */
+.feed-header {
+  font-size: 13px;
+  color: var(--text-secondary);
+  margin-bottom: 16px;
+}
+
+/* Auth gate */
+.auth-header { text-align: center; margin-top: 48px; margin-bottom: 8px; }
+.auth-sub { text-align: center; color: var(--text-muted); font-size: 13px; margin-bottom: 40px; }
+.auth-box { max-width: 360px; margin: 0 auto; }
+
+/* Jobs panel */
+.job-item { font-size: 12px; color: var(--text-secondary); margin: 4px 0; }
+.job-error { color: var(--cat-break); }
+.job-retry-btn { font-size: 11px; padding: 2px 8px; }
+
+/* Scrollbar */
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-track { background: var(--bg-page); }
+::-webkit-scrollbar-thumb { background: var(--bg-raised); border-radius: 4px; border: 2px solid var(--bg-page); }
+::-webkit-scrollbar-thumb:hover { background: var(--text-muted); }
+
+</style>""", unsafe_allow_html=True)
 
 # ── Inject clipboard handler for copy buttons ────────────────────────────────
 st.components.v1.html(
@@ -85,19 +400,18 @@ parent.document.addEventListener('click', function(e) {
         var ok = parent.document.execCommand('copy');
         ta.remove();
         if (!ok) throw new Error('execCommand failed');
-        btn.style.borderColor = '#00ff88';
-        btn.textContent = 'Copied!';
-        setTimeout(function() { btn.textContent = '\U0001f4cb Copy'; btn.style.borderColor = '#353550'; }, 1500);
+        btn.classList.add('copied');
+        btn.textContent = 'Copied';
+        setTimeout(function() { btn.classList.remove('copied'); btn.textContent = 'Copy'; }, 1500);
     } catch(e) {
         ta.remove();
         parent.navigator.clipboard.writeText(decodeURIComponent(data)).then(function() {
-            btn.style.borderColor = '#00ff88';
-            btn.textContent = 'Copied!';
-            setTimeout(function() { btn.textContent = '\U0001f4cb Copy'; btn.style.borderColor = '#353550'; }, 1500);
+            btn.classList.add('copied');
+            btn.textContent = 'Copied';
+            setTimeout(function() { btn.classList.remove('copied'); btn.textContent = 'Copy'; }, 1500);
         }).catch(function() {
             btn.textContent = 'Clipboard blocked';
-            btn.style.borderColor = '#ff4466';
-            setTimeout(function() { btn.textContent = '\U0001f4cb Copy'; btn.style.borderColor = '#353550'; }, 2000);
+            setTimeout(function() { btn.textContent = 'Copy'; }, 2000);
         });
     }
 });
@@ -109,54 +423,49 @@ parent.document.addEventListener('click', function(e) {
 
 # ─── CARD RENDERER ────────────────────────────────────────────────────────────
 def render_card(entry, color, label, conf, tags, date, model_used=''):
-    cat_tag = '<span class="tag" style="color:' + color + ';border-color:' + color + ';background:rgba(0,0,0,0.3)">' + label + '</span>'
+    # Category tag
+    cat_tag = f'<span class="tag cat">{label}</span>'
 
-    topic_tags = ""
-    for t in tags:
-        topic_tags += '<span class="tag" style="color:#7070a0;border-color:#353550">' + t + '</span>'
+    # Source type tag
+    src_type = entry.get("source_type", "?")
+    src_tag = f'<span class="tag src">{src_type}</span>'
 
+    # Repo tags
     repo_tags = ""
     for r in entry.get("repos") or []:
         name = r.get("full_name") or ""
         url = r.get("url") or ""
         if name:
             href = f' href="{url}" target="_blank"' if url else ""
-            repo_tags += '<a' + href + '><span class="tag" style="color:#44ff88;border-color:#44ff8833;background:rgba(68,255,136,0.05)">' + name + '</span></a>'
+            repo_tags += f'<a{href}><span class="tag repo">{name}</span></a>'
 
-    src_type = entry.get("source_type", "?")
-    src_tag = '<span class="tag" style="color:#7070a0;border-color:#353550">' + src_type + '</span>'
-    raw_url = entry.get("raw_url")
-
-    next_steps_html = ""
-    for s in entry.get("next_steps") or []:
-        next_steps_html += "▸ " + str(s) + "<br>"
-    if not next_steps_html:
-        next_steps_html = "none"
-
-    opencode_fit = entry.get("opencode_fit", "not analyzed")
-    verdict      = entry.get("verdict") or ""
+    # Topic tags
+    topic_tags = "".join(f'<span class="tag topic">{t}</span>' for t in tags)
 
     # Laya verdict badge
     laya_badge_html = ""
     laya_decision = entry.get("laya_decision")
     laya_conf = entry.get("laya_confidence")
     if laya_decision and laya_conf is not None:
-        laya_colors = {
-            "Viable": "#33ff66",
-            "Interesting": "#ffaa33",
-            "Pass": "#ff4466"
-        }
-        laya_color = laya_colors.get(laya_decision, "#7070a0")
         conf_pct = round(laya_conf * 100)
-        laya_badge_html = f'<span class="tag" style="color:{laya_color};border-color:{laya_color}33;background:rgba({laya_color[1:3]},{laya_color[3:5]},{laya_color[5:7]},0.1)">LAYA · {laya_decision.upper()} · {conf_pct}%</span>'
+        laya_badge_html = f'<span class="tag laya">LAYA · {laya_decision} · {conf_pct}%</span>'
 
-    summary      = entry.get("summary") or ""
-    impl         = entry.get("implementability") or ""
-    work_rel     = entry.get("work_relevance") or ""
-    title = entry.get("title", "Untitled")
-
-    # ── AI copy prompt ──────────────────────────────────────────────────────
+    # Next steps
     next_steps_raw = entry.get("next_steps") or []
+    if next_steps_raw:
+        next_steps_html = "".join(f'<div class="enrich-finding">{_safe(s)}</div>' for s in next_steps_raw)
+    else:
+        next_steps_html = '<div class="section-text" style="color:var(--text-muted)">none</div>'
+
+    opencode_fit = entry.get("opencode_fit", "not analyzed")
+    verdict = entry.get("verdict") or ""
+    summary = entry.get("summary") or ""
+    impl = entry.get("implementability") or ""
+    work_rel = entry.get("work_relevance") or ""
+    title = entry.get("title", "Untitled")
+    raw_url = entry.get("raw_url")
+
+    # AI copy prompt
     ai_prompt = (
         f"{title}\n\n"
         f"Summary: {summary}\n\n"
@@ -169,23 +478,19 @@ def render_card(entry, color, label, conf, tags, date, model_used=''):
         f"Source: {raw_url or src_type}"
     )
     encoded_prompt = urllib.parse.quote(ai_prompt)
-    copy_btn = (
-        f'<button class="sl-copy-btn" data-clipboard="{encoded_prompt}" '
-        f'style="background:none;border:1px solid #353550;color:#44aaff;border-radius:4px;'
-        f'padding:2px 8px;font-size:10px;cursor:pointer;margin-right:10px">'
-        f'\U0001f4cb Copy</button>'
-    )
+    copy_btn = f'<button class="sl-copy-btn" data-clipboard="{encoded_prompt}">Copy</button>'
 
-    enrichment_data = entry.get("enrichment") or {}
+    # Enrichment panel
     enrichment_html = ""
+    enrichment_data = entry.get("enrichment") or {}
     if enrichment_data and enrichment_data.get("github_results"):
         gh = enrichment_data["github_results"]
         findings = enrichment_data.get("key_findings") or []
         resources = enrichment_data.get("resources") or []
         enrich_time = enrichment_data.get("enrichment_time", 0)
 
-        lines = ['<div style="margin-top:12px;background:#0f0f18;border:1px solid #33cc6633;border-radius:8px;padding:12px 14px">'
-                 '<div class="section-label" style="color:#33cc66">\U0001f50d Enrichment</div>']
+        lines = ['<div class="enrichment-panel">',
+                 '<div class="enrich-header">Enrichment</div>']
 
         # GitHub repos
         repo_items = []
@@ -195,42 +500,43 @@ def render_card(entry, color, label, conf, tags, date, model_used=''):
             stars = r.get("stars", 0)
             desc = (r.get("description") or "")[:120]
             lang = r.get("language") or ""
-            lang_tag = f'<span style="color:#7070a0;font-size:10px;margin-left:4px">{lang}</span>' if lang else ""
-            star_str = f'\U00002b50 {stars}' if stars else ""
+            lang_tag = f'<span class="enrich-repo-meta">{lang}</span>' if lang else ""
+            star_str = f'{stars} stars' if stars else ""
             repo_items.append(
-                f'<div style="margin:4px 0;font-size:12px">'
-                f'<a href="{r["url"]}" target="_blank" style="color:#44aaff;text-decoration:none">{r["name"]}</a>'
-                f'<span style="color:#808090"> {star_str}{lang_tag}</span><br>'
-                f'<span style="color:#606080;font-size:11px">{desc}</span>'
+                f'<div class="enrich-repo">'
+                f'<a class="enrich-repo-name" href="{r["url"]}" target="_blank">{r["name"]}</a>'
+                f'<span class="enrich-repo-meta">{star_str}{lang_tag}</span>'
+                f'<div class="enrich-repo-desc">{desc}</div>'
                 f'</div>'
             )
         if repo_items:
-            lines.append('<div style="margin-top:8px"><span style="color:#33cc66;font-size:11px;font-weight:600">\U0001f4c1 GitHub Repos</span></div>')
+            lines.append('<div class="enrich-repo" style="margin-top:8px"><span class="enrich-header">GitHub Repos</span></div>')
             lines.extend(repo_items)
 
         # Key findings
         if findings:
-            lines.append('<div style="margin-top:8px"><span style="color:#33cc66;font-size:11px;font-weight:600">\U0001f4dd Findings</span></div>')
+            lines.append('<div class="enrich-header" style="margin-top:8px">Findings</div>')
             for f in findings[:3]:
-                lines.append(f'<div style="color:#a0a0c0;font-size:11px;margin:3px 0">\u25b8 {f}</div>')
+                lines.append(f'<div class="enrich-finding">{_safe(f)}</div>')
 
         # Resources
         if resources:
-            lines.append('<div style="margin-top:8px"><span style="color:#33cc66;font-size:11px;font-weight:600">\U0001f517 Resources</span></div>')
+            lines.append('<div class="enrich-header" style="margin-top:8px">Resources</div>')
             for r in resources[:3]:
                 name = r.get("name") or r.get("url") or ""
                 url = r.get("url") or ""
                 desc = (r.get("description") or "")[:100]
                 lines.append(
-                    f'<div style="margin:3px 0;font-size:11px">'
-                    f'<a href="{url}" target="_blank" style="color:#44aaff">{name}</a>'
-                    f'<span style="color:#606080"> — {desc}</span></div>'
+                    f'<div class="enrich-resource">'
+                    f'<a href="{url}" target="_blank">{name}</a>'
+                    f'<span> — {desc}</span></div>'
                 )
 
-        lines.append(f'<div style="color:#404060;font-size:10px;margin-top:6px">enriched in {enrich_time}s</div>')
+        lines.append(f'<div class="enrich-time">enriched in {enrich_time}s</div>')
         lines.append('</div>')
         enrichment_html = "".join(lines)
 
+    # Instagram meta
     instagram_html = ""
     meta = entry.get("instagram_meta")
     if meta:
@@ -243,75 +549,87 @@ def render_card(entry, color, label, conf, tags, date, model_used=''):
         if author:
             bits.append(f"@{author}")
         if is_video:
-            bits.append('<span class="tag" style="color:#ff4466;border-color:#ff446633;background:rgba(255,68,102,0.1)">REEL</span>')
+            bits.append('<span class="tag" style="color:var(--accent);border-color:var(--accent-dim);background:var(--accent-dim)">Reel</span>')
         if likes:
             bits.append(f"likes: {likes}")
         if caption:
-            bits.append(f'<span style="color:#606090">"{caption}{"..." if len((meta.get("caption") or "")) > 80 else ""}"</span>')
+            bits.append(f'<span style="color:var(--text-muted)">"{caption}{"..." if len((meta.get("caption") or "")) > 80 else ""}"</span>')
         if has_transcript:
-            bits.append('<span class="tag" style="color:#44aaff;border-color:#44aaff33;background:rgba(68,170,255,0.1)">TRANSCRIPT</span>')
+            bits.append('<span class="tag" style="color:var(--cat-watch);border-color:rgba(170,102,255,0.2);background:rgba(170,102,255,0.1)">Transcript</span>')
         if bits:
-            instagram_html = '<div style="margin-bottom:10px;font-size:11px;color:#8080b0">' + " · ".join(bits) + '</div>'
+            instagram_html = f'<div class="instagram-meta">{" · ".join(bits)}</div>'
+
+    # Source link
+    if raw_url:
+        source_html = f'<a class="source-link" href="{raw_url}" target="_blank">View source</a>'
+    else:
+        source_html = f'<span style="color:var(--text-muted);font-size:11px">via {src_type}</span>'
+
+    # Model badge
+    model_badge = f'<div class="model-badge">{model_used}</div>' if model_used and model_used != 'unknown' else ''
+
+    # Confidence bar - signature detail
+    confidence_bar = (
+        f'<div class="confidence-wrap">'
+        f'<div class="confidence-bar-bg">'
+        f'<div class="confidence-bar-fill" style="width:{conf}%"></div>'
+        f'</div>'
+        f'<span style="font-size:11px;color:var(--text-muted);font-variant-numeric:tabular-nums">{conf}%</span>'
+        f'</div>'
+    )
 
     return (
-        '<div class="card" style="border-left-color:' + color + '">'
-        '<div class="card-title">' + title + '</div>'
-        '<div style="margin-bottom:10px">' + cat_tag + src_tag + repo_tags + topic_tags + laya_badge_html + '</div>'
-        + instagram_html +
-        '<div class="section-text" style="margin-bottom:12px">' + _safe(summary) + '</div>'
-        '<div style="display:flex;gap:16px;margin-bottom:12px">'
-          '<div style="flex:1;background:#0a0a0f;border:1px solid #252535;border-radius:8px;padding:10px 12px">'
-            '<div class="section-label">Implementability</div>'
-            '<div class="section-text">' + _safe(impl) + '</div>'
-          '</div>'
-          '<div style="flex:1;background:#0a0a0f;border:1px solid #252535;border-radius:8px;padding:10px 12px">'
-            '<div class="section-label">Work Relevance</div>'
-            '<div class="section-text">' + _safe(work_rel) + '</div>'
-          '</div>'
-        '</div>'
-        '<div style="background:#0a0a0f;border:1px solid #252535;border-radius:8px;padding:10px 14px;margin-bottom:10px">'
-          '<div class="section-label">Verdict</div>'
-          '<div class="verdict-text">' + _safe(verdict) + '</div>'
-        '</div>'
-        '<div style="display:flex;gap:16px;margin-bottom:10px">'
-          '<div style="flex:1;background:#0a0a0f;border:1px solid #353550;border-radius:8px;padding:10px 12px">'
-            '<div class="section-label">Next Steps</div>'
-            '<div class="section-text">' + next_steps_html + '</div>'
-          '</div>'
-          '<div style="flex:1;background:#0a0a0f;border:1px solid #4488ff33;border-radius:8px;padding:10px 12px">'
-            '<div class="section-label">OpenCode Fit</div>'
-            '<div class="section-text">' + opencode_fit + '</div>'
-          '</div>'
-        '</div>'
-        + enrichment_html +
-        '<div style="border-top:1px solid #252535;padding-top:8px">'
-          '<div style="display:flex;justify-content:space-between;align-items:center">'
-            '<span style="color:#404060;font-size:11px">' + copy_btn + date + '</span>'
-            '<span style="font-size:11px">'
-              + (('<a href="' + raw_url + '" target="_blank" style="color:#44aaff;text-decoration:none;margin-right:10px">View source →</a>' if raw_url else '') or '<span style="color:#353550;font-size:10px;margin-right:10px">via ' + src_type + '</span>') +
-              'confidence ' + str(conf) + '%'
-              '<span style="display:inline-block;width:60px;height:4px;background:#252535;border-radius:2px;vertical-align:middle;margin-left:6px">'
-                '<span style="display:block;width:' + str(conf) + '%;height:100%;background:' + color + ';border-radius:2px"></span>'
-              '</span>'
-            '</span>'
-          '</div>'
-          + ('<div style="margin-top:5px;font-size:10px;color:#404060;letter-spacing:0.05em">⚙ ' + model_used + '</div>' if model_used and model_used != 'unknown' else '') +
-        '</div>'
-        '</div>'
+        f'<div class="card" style="border-left-color:{color}">'
+        f'<div class="card-title">{_safe(title)}</div>'
+        f'<div class="tag-row">{cat_tag}{src_tag}{repo_tags}{topic_tags}{laya_badge_html}</div>'
+        f'{instagram_html}'
+        f'<div class="section-text" style="margin-bottom:12px">{_safe(summary)}</div>'
+        f'<div style="display:flex;gap:16px;margin-bottom:12px">'
+          f'<div class="section-block dual">'
+            f'<div class="section-label">Implementability</div>'
+            f'<div class="section-text">{_safe(impl)}</div>'
+          f'</div>'
+          f'<div class="section-block dual">'
+            f'<div class="section-label">Work Relevance</div>'
+            f'<div class="section-text">{_safe(work_rel)}</div>'
+          f'</div>'
+        f'</div>'
+        f'<div class="section-block">'
+          f'<div class="section-label">Verdict</div>'
+          f'<div class="verdict-text">{_safe(verdict)}</div>'
+        f'</div>'
+        f'<div class="section-block">'
+          f'<div class="section-label">Next Steps</div>'
+          f'{next_steps_html}'
+        f'</div>'
+        f'<div class="section-block">'
+          f'<div class="section-label">OpenCode Fit</div>'
+          f'<div class="section-text">{_safe(opencode_fit)}</div>'
+        f'</div>'
+        f'{enrichment_html}'
+        f'<div style="border-top:1px solid var(--hairline);padding-top:8px">'
+          f'<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px">'
+            f'<div style="display:flex;align-items:center;gap:12px">{copy_btn}{source_html}</div>'
+            f'<div style="display:flex;align-items:center;gap:12px">{confidence_bar}{model_badge}</div>'
+          f'</div>'
+        f'</div>'
+        f'</div>'
     )
 
 
 # ─── AUTH GATE ────────────────────────────────────────────────────────────────
 if not st.session_state.get("authenticated"):
     st.markdown(
-        '<div class="signal-header" style="text-align:center;margin-top:40px">SIGNAL</div>'
-        '<div class="signal-sub" style="text-align:center">Tech Intelligence Digest</div>',
+        '<div class="auth-header">'
+        '<div class="signal-wordmark"><span class="accent-dot"></span>SIGNAL</div>'
+        '<div class="auth-sub">Tech Intelligence Digest</div>'
+        '</div>',
         unsafe_allow_html=True,
     )
 
     if not is_password_set():
-        st.markdown('<div style="max-width:360px;margin:40px auto">', unsafe_allow_html=True)
-        st.markdown("**Set a password** to secure this dashboard.")
+        st.markdown('<div class="auth-box">', unsafe_allow_html=True)
+        st.markdown("Set a password to secure this dashboard.")
         pw = st.text_input("Password", type="password", key="setup_pw")
         pw2 = st.text_input("Confirm", type="password", key="setup_pw2")
         if st.button("Set Password", type="primary", use_container_width=True):
@@ -323,7 +641,7 @@ if not st.session_state.get("authenticated"):
                 st.error("Password must be 4+ chars and match.")
         st.markdown("</div>", unsafe_allow_html=True)
     else:
-        st.markdown('<div style="max-width:360px;margin:40px auto">', unsafe_allow_html=True)
+        st.markdown('<div class="auth-box">', unsafe_allow_html=True)
         pw = st.text_input("Password", type="password", key="login_pw")
         if st.button("Unlock", type="primary", use_container_width=True):
             if verify_password(pw):
@@ -338,8 +656,11 @@ if not st.session_state.get("authenticated"):
 
 # ─── SIDEBAR ──────────────────────────────────────────────────────────────────
 with st.sidebar:
-    st.markdown('<div class="signal-header">SIGNAL</div>', unsafe_allow_html=True)
-    st.markdown('<div class="signal-sub">Tech Intelligence Digest</div>', unsafe_allow_html=True)
+    st.markdown(
+        '<div class="signal-wordmark"><span class="accent-dot"></span>SIGNAL</div>'
+        '<div style="font-size:11px;color:var(--text-muted);margin-top:4px">Tech Intelligence Digest</div>',
+        unsafe_allow_html=True,
+    )
     st.divider()
 
     st.markdown("**Provider**")
@@ -461,8 +782,8 @@ if analyze_btn and input_text.strip():
                 )
                 save_entry(entry)
                 for n in notices:
-                    st.toast(n, icon="✅")
-                st.toast("Entry added to feed", icon="📥")
+                    st.toast(n)
+                st.toast("Entry added to feed")
                 st.rerun()
             except PipelineError as e:
                 st.error(str(e))
@@ -479,14 +800,14 @@ if analyze_btn and input_text.strip():
             "run_enrich": 1 if run_enrich else 0,
             "status": "queued",
         })
-        st.toast(f"Queued job {job_id}", icon="🕒")
+        st.toast(f"Queued job {job_id}")
 
 elif analyze_btn:
     st.sidebar.warning("Paste some content first.")
 
 
 # ─── JOBS PANEL ───────────────────────────────────────────────────────────────
-_STATUS_ICON = {"queued": "🕒", "running": "⚙️", "done": "✅", "failed": "❌"}
+_STATUS_LABEL = {"queued": "queued", "running": "running", "done": "done", "failed": "failed"}
 
 
 @st.fragment(run_every="3s")
@@ -505,12 +826,12 @@ def jobs_panel():
         return
     st.markdown("**Processing**")
     for j in active:
-        st.caption(f"{_STATUS_ICON.get(j.get('status'), '•')} "
-                   f"{(j.get('raw_input') or '')[:48]}")
+        status = _STATUS_LABEL.get(j.get("status"), "•")
+        st.markdown(f'<div class="job-item">{status} · {(j.get("raw_input") or "")[:48]}</div>', unsafe_allow_html=True)
     for j in failed:
         c1, c2 = st.columns([4, 1])
-        c1.caption(f"❌ {(j.get('raw_input') or '')[:40]} — {(j.get('error') or '')[:80]}")
-        if c2.button("↻", key=f"retry_{j['id']}", help="Retry"):
+        c1.markdown(f'<div class="job-item job-error">failed · {(j.get("raw_input") or "")[:40]} — {(j.get("error") or "")[:80]}</div>', unsafe_allow_html=True)
+        if c2.button("Retry", key=f"retry_{j['id']}", help="Retry"):
             retry_job(j["id"])
             st.rerun()
 
@@ -544,20 +865,19 @@ for e in all_entries:
 
 # Build column list: Total + every category with entries (in defined order)
 metric_categories = [c for c in CAT_LABELS if cat_counts.get(c, 0) > 0]
-num_cols = 1 + len(metric_categories)
-cols = st.columns(num_cols)
-with cols[0]:
-    st.metric("Total", len(all_entries))
-for i, cat in enumerate(metric_categories):
-    with cols[i + 1]:
-        st.metric(CAT_LABELS[cat], cat_counts.get(cat, 0))
-
-st.divider()
 
 feed_col, _ = st.columns([3, 0.01])
 
 with feed_col:
-    st.markdown("**Intelligence Feed** — " + str(len(entries)) + (" entry" if len(entries) == 1 else " entries"))
+    # Metric row
+    metric_html = ['<div class="metric-row">']
+    metric_html.append(f'<div class="metric-box"><div class="metric-value">{len(all_entries)}</div><div class="metric-label">Total</div></div>')
+    for cat in metric_categories:
+        metric_html.append(f'<div class="metric-box"><div class="metric-value">{cat_counts.get(cat, 0)}</div><div class="metric-label">{CAT_LABELS[cat]}</div></div>')
+    metric_html.append('</div>')
+    st.markdown("".join(metric_html), unsafe_allow_html=True)
+
+    st.markdown('<div class="feed-header">Intelligence Feed — ' + str(len(entries)) + (' entry' if len(entries) == 1 else ' entries') + '</div>', unsafe_allow_html=True)
 
     if not entries:
         st.info("Feed is empty. Paste an article, URL, or post in the sidebar and hit Analyze.")
@@ -582,5 +902,3 @@ with feed_col:
             if st.button("Delete", key=f"del_{doc_id}_{index}", help="Remove this entry"):
                 delete_entry(doc_id)
                 st.rerun()
-
-            st.markdown("<div style='margin-bottom:8px'></div>", unsafe_allow_html=True)

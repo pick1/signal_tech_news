@@ -26,7 +26,7 @@ class PipelineError(Exception):
 
 
 def _resolve_type(raw_input: str, source_type: str | None) -> str:
-    if not source_type or source_type.lower() == "auto-detect":
+    if not source_type or source_type.lower() in ("auto", "auto-detect", "autodetect"):
         return detect_input_type(raw_input)
     return source_type.lower()
 

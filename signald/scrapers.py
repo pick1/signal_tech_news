@@ -573,7 +573,10 @@ def enrich_with_repos(content: str, raw_input: str = "") -> tuple[str, list[dict
     """Scan content for repo references and enrich with GitHub metadata.
     Returns (enriched_content, list_of_repo_dicts).
     """
-    scan_text = raw_input + "\n" + content
+    # Only scan the source URL when it is a GitHub link; IG/tracking URLs
+    # produced junk keyword searches.
+    src = raw_input if "github.com/" in (raw_input or "").lower() else ""
+    scan_text = src + "\n" + content
     seen = set()
     repos = []
 
@@ -599,59 +602,8 @@ def enrich_with_repos(content: str, raw_input: str = "") -> tuple[str, list[dict
         if info:
             repos.append(info)
 
-    # 3. Content with GitHub context → search by candidate project names
-    has_context = bool(GITHUB_CONTEXT_RE.search(scan_text))
-    if has_context:
-        seen.add("github")
-        for m in REPO_CANDIDATE_RE.finditer(scan_text):
-            name = m.group()
-            if name.lower() in seen:
-                continue
-            seen.add(name.lower())
-            info = search_repo_by_name(name)
-            if info:
-                repos.append(info)
-
-    # 4. Smart fallback: keyword-based repo search
-    if has_context and not repos and len(scan_text) > 50:
-        terms = [w for w in re.findall(r'[A-Za-z][A-Za-z0-9]*', scan_text)
-                 if w.lower() not in _STOP_WORDS and (len(w) > 2 or (len(w) == 2 and w[0].isupper()))]
-
-        candidates = []
-        for i in range(len(terms) - 1):
-            info = _github_search(" ".join(terms[i:i+2]), seen)
-            if info: candidates.append(info)
-
-        for i in range(len(terms) - 1):
-            info = _github_search(terms[i] + terms[i+1], seen)
-            if info: candidates.append(info)
-
-        if len(terms) > 2:
-            for i in range(len(terms) - 2):
-                info = _github_search(terms[i] + terms[i+1] + terms[i+2], seen)
-                if info: candidates.append(info)
-
-        if len(terms) > 2:
-            for i in range(len(terms) - 2):
-                joined = terms[i] + terms[i+1].lower() + terms[i+2].lower()
-                info = _github_search(joined, seen)
-                if info: candidates.append(info)
-
-        for i in range(len(terms) - 1):
-            info = _github_search(terms[i].title() + terms[i+1].title(), seen)
-            if info: candidates.append(info)
-
-        # 6. Try single words as potential repository names
-        # (e.g., for cases like "these 3 repos are blowing up: strix page-agent meeting")
-        for term in terms[:20]:  # Limit to first 20 terms to avoid excessive API calls
-            # Skip very short terms and obvious non-repo words
-            if len(term) >= 3 and term.lower() not in {'github', 'git', 'repo', 'repos', 'repository', 'source', 'code'}:
-                info = _github_search(term, seen)
-                if info: candidates.append(info)
-
-        if candidates:
-            candidates.sort(key=lambda x: x["stars"] or 0, reverse=True)
-            repos.append(candidates[0])
+    # Steps 3-4 (keyword → most-starred repo) removed: they attached
+    # unrelated popular repos. Only explicit references count.
 
     # Dedup
     seen_names = set()
